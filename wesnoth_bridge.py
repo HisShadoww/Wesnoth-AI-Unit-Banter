@@ -54,6 +54,7 @@ DEFAULT_CONFIG = {
     "language": "English",
     "regular_chance": 45,
     "hero_chance": 75,
+    "regular_death_chance": 65,
     "hero_epic_once": True,
     "leader_defend_reply": True,
     "level_up_reply": True,
@@ -123,6 +124,7 @@ def setup_config() -> dict:
         print(f"  - Dialogue language: {cfg['language']}")
         print(f"  - Regular units talk chance: {cfg['regular_chance']}%")
         print(f"  - Officers / Heroes (HERO) talk chance: {cfg['hero_chance']}%")
+        print(f"  - Regular units death speech chance: {cfg['regular_death_chance']}%")
         print(f"  - Long dramatic speeches for HERO: {epic_txt}")
         print(f"  - Leader retort when attacked: {def_txt}")
         print(f"  - Triumph speech on Level Up: {lvl_txt}")
@@ -147,6 +149,7 @@ def setup_config() -> dict:
 
     reg_ch = ask_int("Talk chance for regular soldiers (0-100%)", DEFAULT_CONFIG["regular_chance"])
     hero_ch = ask_int("Talk chance for officers / HERO units (0-100%)", DEFAULT_CONFIG["hero_chance"])
+    death_ch = ask_int("Death speech chance for regular soldiers (0-100%)", DEFAULT_CONFIG["regular_death_chance"])
 
     epic_raw = input("Limit long HERO speeches to 1st attack per scenario + vs Leaders? [Y/n, Enter = Y]: ").strip().lower()
     epic_once = (epic_raw != "n")
@@ -166,6 +169,7 @@ def setup_config() -> dict:
         "language": language,
         "regular_chance": reg_ch,
         "hero_chance": hero_ch,
+        "regular_death_chance": death_ch,
         "hero_epic_once": epic_once,
         "leader_defend_reply": leader_def,
         "level_up_reply": level_up,
@@ -175,7 +179,7 @@ def setup_config() -> dict:
     return new_cfg
 
 
-print("=== AI Unit Banter Bridge v3.6 for Battle for Wesnoth ===")
+print("=== AI Unit Banter Bridge v3.7 for Battle for Wesnoth ===")
 print(f"Detected Wesnoth userdata path: {USER_DIR}")
 
 if not os.path.isdir(ADDON_DIR):
@@ -290,6 +294,18 @@ def get_or_create_persona(info: dict) -> tuple[str, str]:
         print(f"   [Persona: {sp_name} | {sp_rank}] {trait}")
 
     return db_key, personas[db_key]["persona"]
+
+
+def cleanup_fallen_soldier(info: dict):
+    sp_id = info.get("SP_ID", "unknown")
+    sp_name = info.get("SP_NAME", "Unnamed")
+    sp_rank = info.get("SP_RANK", "REGULAR")
+    scen_id = info.get("SCEN_ID", "default")
+    db_key = f"{scen_id}::{sp_id}::{sp_name}"
+    if sp_rank == "REGULAR" and db_key in personas:
+        del personas[db_key]
+        save_json(PERSONAS_FILE, personas)
+        print(f"   [Memory] Regular soldier {sp_name} fell and was removed from active roster.")
 
 
 def parse_payload(payload: str) -> dict:
@@ -444,11 +460,6 @@ def build_reply(info: dict) -> str:
 
     reply = call_llm_raw(system_prompt, user_prompt, max_tokens=tokens_limit, temp=0.88)
 
-    if event == "DEATH" and sp_rank == "REGULAR" and db_key in personas:
-        del personas[db_key]
-        save_json(PERSONAS_FILE, personas)
-        print(f"   [Memory] Regular soldier {sp_name} fell and was removed from active roster.")
-
     if reply:
         recent_lines.append(reply)
     return reply
@@ -487,8 +498,12 @@ while True:
                         stats["skipped"] += 1
                         ai_reply = ""
                     else:
-                        must_speak = (event in ("DEATH", "DEFEND_LEADER", "LEVEL_UP")) or (sp_rank == "LEADER") or (tg_rank == "LEADER")
-                        chance = 100 if must_speak else (config["hero_chance"] if sp_rank == "HERO" else config["regular_chance"])
+                        if event == "DEATH":
+                            chance = 100 if sp_rank in ("LEADER", "HERO") else config["regular_death_chance"]
+                        elif event in ("DEFEND_LEADER", "LEVEL_UP") or sp_rank == "LEADER" or tg_rank == "LEADER":
+                            chance = 100
+                        else:
+                            chance = config["hero_chance"] if sp_rank == "HERO" else config["regular_chance"]
 
                         if random.randint(1, 100) > chance:
                             stats["skipped"] += 1
@@ -498,6 +513,9 @@ while True:
                             ai_reply = build_reply(info)
                             stats["spoken"] += 1
                             print(f"-> Line ({stats['spoken']}): {ai_reply}")
+
+                        if event == "DEATH":
+                            cleanup_fallen_soldier(info)
 
                     wml_out = f'[reply]\n\tid="{req_id}"\n\ttext="{ai_reply}"\n[/reply]\n'
                     with open(TMP_FILE, "w", encoding="utf-8") as f:
