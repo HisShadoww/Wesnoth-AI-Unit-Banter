@@ -45,6 +45,7 @@ Settings are saved automatically inside `AI_Unit_Banter/bridge_config.json` and 
 | :--- | :--- | :--- |
 | `language` | `"English"` | Free-text language name for unit dialogue (e.g., `"English"`, `"Russian"`). |
 | `regular_chance` | `45` | Percentage chance (0–100) for regular units to speak on attack. |
+| `regular_death_chance` | `65` | Percentage chance (0–100) for regular units to speak on death (Heroes & Leaders always speak). |
 | `hero_chance` | `75` | Percentage chance (0–100) for loyal/hero officers to speak on attack. |
 | `hero_epic_once` | `true` | Limits long 3-sentence officer speeches to once per scenario + vs. Leaders. |
 | `leader_defend_reply` | `true` | Enables boss/leader retorts when attacked. |
