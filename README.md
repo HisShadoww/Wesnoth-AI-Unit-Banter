@@ -8,10 +8,16 @@ Instead of silent battles, your soldiers, officers, leaders, and enemies react i
 
 - **Zero-Dependency Python Bridge:** Uses only Python's standard library (`urllib`), requiring no `pip install` steps on Windows, Linux, or macOS.
 - **Persistent Unit Personas:** Automatically assigns distinct archetypes to regular soldiers (grumpy veterans, boastful brawlers, nervous rookies) and generates lore-accurate dossiers for Leaders and Heroes (`units_personas.json`).
-- **Tactical & Environmental Context:** Units react to weapon types, terrain, time of day, severe wounds, and enemy status.
-- **Leader Defense Retorts:** Enemy bosses and faction leaders deliver proud or wrathful retorts when attacked (`DEFEND_LEADER`).
+- **Tactical & Combat Awareness:** Units dynamically react to weapon types, damage resistances/vulnerabilities, terrain defense advantages, time of day, severe wounds, gender, and creature nature (including custom add-on units).
+- **Smart Leader Defense Retorts:** Enemy bosses and faction leaders deliver varied retorts when first engaged, challenged by Heroes/Leaders, or pushed past HP thresholds (65% and 30%) without spamming every minor hit (`DEFEND_LEADER`).
 - **Death & Level-Up Speeches:** Units utter dying breaths (`last breath`) when slain and triumphant speeches upon advancing (`post advance`).
 - **Customizable Frequency & Tone:** Interactive setup saved to `bridge_config.json` lets you configure talk chances for regular units vs. officers, output language (English, Russian, German, etc.), and custom style prompts (e.g., *grimdark*, *black humor*, *epic archaic*).
+
+## What's New in v3.8
+
+- **Tactical Resistance & Terrain Reactions:** Attackers now notice when weapons bounce off armored/skeletal foes, crush vulnerable targets, or struggle on unfavorable terrain.
+- **Smart Boss Retort Pacing:** Leaders respond on first hit, when challenged by Heroes/Leaders, and at 65% / 30% HP thresholds, eliminating repetitive dialogue spam.
+- **Grammatical Gender & Dynamic Creature Voices:** Added unit gender tracking and dynamic voice adaptation for undead, beasts, and custom mod races.
 
 ## Installation
 

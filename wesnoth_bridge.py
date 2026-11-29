@@ -63,6 +63,7 @@ DEFAULT_CONFIG = {
 
 recent_lines = deque(maxlen=15)
 hero_spoken_epic = set()
+leader_state = {}
 stats = {"spoken": 0, "skipped": 0}
 
 ARCHETYPES = [
@@ -72,15 +73,23 @@ ARCHETYPES = [
     "hot-headed, reckless daredevil charging straight into the thick of battle",
     "cold-blooded professional who speaks curtly, practically, and strictly to the point",
     "nervous rookie talking loudly to hype themselves up and hide shaking knees",
-    "pompous noble warrior obsessed with honor, chivalry, and martial duty",
+    "proud warrior fiercely devoted to their clan, kin, and martial duty",
     "sarcastic mocker who loves ridiculing enemies' appearance and clumsiness",
     "superstitious soldier seeing bad omens and curses in every shadow"
 ]
 
-MINDLESS_TYPES = {
-    "Walking Corpse", "Soulless", "Skeleton", "Skeleton Archer",
-    "Revenant", "Draug", "Bone Shooter", "Banebow", "Ghost", "Wraith", "Spectre"
-}
+DEFEND_LEADER_ANGLES = [
+    "React with cold, aristocratic disdain—treat the attacker like a pesky insect beneath your notice.",
+    "React with fierce battlefield fury—roar a threat about making an example of them in front of their army.",
+    "React with tactical confidence—bark a sharp remark mocking their technique or weapon choice.",
+    "React with grim resolve—warn them that striking a commander carries a heavy blood price."
+]
+
+BOSS_STRIKE_ANGLES = [
+    "Deliver a bold, dramatic challenge (2-3 sentences) to the enemy commander, staying strictly true to your own personality!",
+    "Deliver an intense, memorable battle speech (2-3 sentences) about taking down the enemy leader, fitting your character's voice!",
+    "Deliver a vivid 2-3 sentence taunt or battle cry aimed directly at the enemy boss, matching your archetype!"
+]
 
 
 def load_json(path: str, default):
@@ -179,7 +188,7 @@ def setup_config() -> dict:
     return new_cfg
 
 
-print("=== AI Unit Banter Bridge v3.7 for Battle for Wesnoth ===")
+print("=== AI Unit Banter Bridge v3.8 for Battle for Wesnoth ===")
 print(f"Detected Wesnoth userdata path: {USER_DIR}")
 
 if not os.path.isdir(ADDON_DIR):
@@ -241,7 +250,7 @@ def call_llm_raw(system_prompt: str, user_prompt: str, max_tokens: int = 180, te
         return ""
 
 
-def generate_vip_persona(name: str, unit_type: str, race: str, rank: str, scen_id: str, scen_name: str) -> str:
+def generate_vip_persona(name: str, unit_type: str, race: str, gender: str, rank: str, scen_id: str, scen_name: str) -> str:
     style_hint = ""
     if config.get("custom_style_prompt"):
         style_hint = f" Style / tone requirement: {config['custom_style_prompt']}."
@@ -253,7 +262,7 @@ def generate_vip_persona(name: str, unit_type: str, race: str, rank: str, scen_i
     )
     usr_p = (
         f"Scenario: {scen_name} ({scen_id}). "
-        f"Character: {name} ({rank}, class: {unit_type}, race: {race}). Profile:"
+        f"Character: {name} ({rank}, class: {unit_type}, race: {race}, gender: {gender}). Profile:"
     )
     bio = call_llm_raw(sys_p, usr_p, max_tokens=95, temp=0.7)
     if bio:
@@ -266,27 +275,32 @@ def get_or_create_persona(info: dict) -> tuple[str, str]:
     sp_name = info.get("SP_NAME", "Unnamed")
     sp_type = info.get("SP_TYPE", "Unit")
     sp_race = info.get("SP_RACE", "unknown")
+    sp_gender = info.get("SP_GENDER", "male")
     sp_rank = info.get("SP_RANK", "REGULAR")
     scen_id = info.get("SCEN_ID", "default")
     scen_name = info.get("SCEN_NAME", "Battle")
 
-    if sp_type in MINDLESS_TYPES:
-        return "", "mindless undead: cannot speak coherently, only hisses, rasps, or mutters broken words about cold, bones, and flesh"
-
     if sp_name == "Unnamed":
-        return "", f"nameless rank-and-file soldier ({sp_type}, race {sp_race}), speaks plainly and roughly true to their kind"
+        return "", (
+            f"nameless rank-and-file unit (class: {sp_type}, race: {sp_race}, gender: {sp_gender}). "
+            "Adapt your voice dynamically to your nature: if you are mindless undead, beast, or construct, "
+            "speak in broken rasps, growls, or hollow echoes fitting your anatomy (e.g., skeletons have no flesh or breath); "
+            "if sentient, speak plainly like a common soldier."
+        )
 
     db_key = f"{scen_id}::{sp_id}::{sp_name}"
 
     if db_key not in personas:
         if sp_rank in ("LEADER", "HERO"):
             print(f"   [VIP Lore] Generating profile for {sp_name} ({sp_rank})...")
-            trait = generate_vip_persona(sp_name, sp_type, sp_race, sp_rank, scen_id, scen_name)
+            trait = generate_vip_persona(sp_name, sp_type, sp_race, sp_gender, sp_rank, scen_id, scen_name)
         else:
             trait = random.choice(ARCHETYPES)
         personas[db_key] = {
             "name": sp_name,
             "type": sp_type,
+            "race": sp_race,
+            "gender": sp_gender,
             "rank": sp_rank,
             "persona": trait
         }
@@ -317,18 +331,124 @@ def parse_payload(payload: str) -> dict:
     return data
 
 
-def get_wound_note(hp_str: str) -> str:
+def get_hp_ratio(hp_str: str) -> float:
     try:
         cur, mx = map(int, hp_str.split("/"))
-        if mx > 0 and cur > 0:
-            ratio = cur / mx
-            if ratio <= 0.30:
-                return " [CONDITION: YOU ARE CRITICALLY WOUNDED AND BARELY STANDING! Speak through pain, rasps, or desperation—do not boast!]"
-            elif ratio <= 0.60:
-                return " [CONDITION: You are already wounded and battered in combat.]"
+        if mx > 0:
+            return max(0.0, cur / mx)
     except Exception:
         pass
+    return 1.0
+
+
+def get_wound_note(hp_str: str) -> str:
+    ratio = get_hp_ratio(hp_str)
+    if 0 < ratio <= 0.30:
+        return " [CONDITION: CRITICALLY WOUNDED AND BARELY STANDING! Speak through pain, rasps, or desperation—do not boast!]"
+    elif 0 < ratio <= 0.65:
+        return " [CONDITION: ALREADY WOUNDED AND BATTERED! Acknowledge the tough fight or your injuries.]"
     return ""
+
+
+def get_tactical_flavor(info: dict, event: str) -> str:
+    if event not in ("ATTACK", "DEFEND_LEADER"):
+        return ""
+
+    # Only surface tactical cues ~45% of the time so units don't turn into stat-readers,
+    # unless effectiveness/terrain is extreme (<=50% or >=130% damage, or <=30% / >=70% defense).
+    try:
+        dmg_pct = int(info.get("DMG_PCT", "100"))
+        sp_def = int(info.get("SP_DEF", "50"))
+        tg_def = int(info.get("TG_DEF", "50"))
+    except ValueError:
+        return ""
+
+    wtype = info.get("WTYPE", "weapon")
+    weapon = info.get("WEAPON", "weapon")
+    cues = []
+
+    if event == "ATTACK":
+        if dmg_pct <= 60:
+            cues.append(f"your {weapon} ({wtype}) barely scratches their armor/body (glancing blows, arrows slipping past bones/plates)")
+        elif dmg_pct >= 120:
+            cues.append(f"your {weapon} ({wtype}) is devastating against this foe (crushing bones, burning flesh, shattering defenses)")
+
+        if sp_def <= 30:
+            cues.append("you are fighting on terrible footing for your unit type (awkward terrain slowing you down)")
+        elif tg_def >= 70:
+            cues.append("the target has strong cover in this terrain and is hard to hit cleanly")
+
+    elif event == "DEFEND_LEADER":
+        if dmg_pct <= 60:
+            cues.append(f"their {weapon} ({wtype}) barely dents your armor/defenses")
+        elif dmg_pct >= 120:
+            cues.append(f"their {weapon} ({wtype}) hits your weak spot hard")
+
+        if sp_def >= 70:
+            cues.append("you hold a strong defensive position here")
+        elif sp_def <= 30:
+            cues.append("you are caught on poor defensive ground")
+
+    if not cues:
+        return ""
+
+    extreme = (dmg_pct <= 50 or dmg_pct >= 130 or sp_def <= 30 or tg_def >= 70)
+    if not extreme and random.random() > 0.45:
+        return ""
+
+    picked = random.choice(cues)
+    return f"\nTACTICAL OBSERVATION (optional sensory flavor—weave naturally ONLY if it fits your character, NEVER mention percentages or game numbers): {picked}"
+
+
+def should_leader_defend_speak(info: dict) -> tuple[bool, str]:
+    scen_id = info.get("SCEN_ID", "default")
+    sp_id = info.get("SP_ID", "unknown")
+    sp_name = info.get("SP_NAME", "Leader")
+    tg_rank = info.get("TG_RANK", "REGULAR")
+    turn = info.get("TURN", "1")
+    hp_ratio = get_hp_ratio(info.get("SP_HP", "1/1"))
+
+    key = f"{scen_id}::{sp_id}::{sp_name}"
+    st = leader_state.setdefault(key, {
+        "first_hit": False,
+        "thresh_65": False,
+        "thresh_30": False,
+        "last_turn_spoken": "",
+        "hits_since_last": 0
+    })
+
+    st["hits_since_last"] += 1
+
+    if not st["first_hit"]:
+        st["first_hit"] = True
+        st["last_turn_spoken"] = turn
+        st["hits_since_last"] = 0
+        return True, "first hit in battle"
+
+    if tg_rank in ("HERO", "LEADER"):
+        st["last_turn_spoken"] = turn
+        st["hits_since_last"] = 0
+        return True, f"challenged by {tg_rank}"
+
+    if hp_ratio <= 0.30 and not st["thresh_30"]:
+        st["thresh_30"] = True
+        st["thresh_65"] = True
+        st["last_turn_spoken"] = turn
+        st["hits_since_last"] = 0
+        return True, "HP dropped below 30%"
+
+    if hp_ratio <= 0.65 and not st["thresh_65"]:
+        st["thresh_65"] = True
+        st["last_turn_spoken"] = turn
+        st["hits_since_last"] = 0
+        return True, "HP dropped below 65%"
+
+    if st["last_turn_spoken"] != turn and st["hits_since_last"] >= 3:
+        st["last_turn_spoken"] = turn
+        st["hits_since_last"] = 0
+        return True, "periodic boss retort (every 3rd hit on new turn)"
+
+    return False, f"boss cooldown (hits since last: {st['hits_since_last']}, HP: {int(hp_ratio * 100)}%)"
 
 
 def build_reply(info: dict) -> str:
@@ -337,6 +457,7 @@ def build_reply(info: dict) -> str:
     sp_name = info.get("SP_NAME", "Unnamed")
     sp_type = info.get("SP_TYPE", "Unit")
     sp_race = info.get("SP_RACE", "unknown")
+    sp_gender = info.get("SP_GENDER", "male")
     sp_rank = info.get("SP_RANK", "REGULAR")
     sp_lvl = info.get("SP_LVL", "1")
     sp_hp = info.get("SP_HP", "?/?")
@@ -344,6 +465,7 @@ def build_reply(info: dict) -> str:
     tg_name = info.get("TG_NAME", "Unnamed")
     tg_type = info.get("TG_TYPE", "Unit")
     tg_race = info.get("TG_RACE", "unknown")
+    tg_gender = info.get("TG_GENDER", "male")
     tg_rank = info.get("TG_RANK", "REGULAR")
     tg_hp = info.get("TG_HP", "?/?")
 
@@ -354,111 +476,116 @@ def build_reply(info: dict) -> str:
     terrain = info.get("TERRAIN", "flat")
     turn = info.get("TURN", "1")
 
-    db_key, persona = get_or_create_persona(info)
+    _, persona = get_or_create_persona(info)
     hero_scen_key = f"{scen_id}::{sp_id}"
     wound_note = "" if event in ("DEATH", "LEVEL_UP") else get_wound_note(sp_hp)
+    tactical_note = get_tactical_flavor(info, event)
 
     if event == "LEVEL_UP":
         if sp_rank in ("LEADER", "HERO"):
             style_rule = (
-                f"THE CHARACTER JUST LEVELED UP TO RANK {sp_lvl} ({sp_type})! "
-                "Deliver a triumphant, inspiring commander speech (2-3 sentences, 25-38 words) in first person: "
-                "celebrate newfound strength, rally your troops, and swear victory!"
+                f"YOU JUST LEVELED UP TO RANK {sp_lvl} ({sp_type})! "
+                "Deliver a triumphant, inspiring speech (2-3 sentences, 25-38 words) in first person: "
+                "celebrate your newfound strength, rally your troops, and swear victory!"
             )
             tokens_limit = 190
         else:
             style_rule = (
-                f"THE SOLDIER JUST LEVELED UP TO RANK {sp_lvl} ({sp_type})! "
+                f"YOU JUST LEVELED UP TO RANK {sp_lvl} ({sp_type})! "
                 "Deliver one vivid, proud exclamation (10-16 words) in first person about growing stronger in battle."
             )
             tokens_limit = 95
     elif event == "DEATH":
         style_rule = (
-            "THE CHARACTER IS DYING! They just took a FATAL BLOW, are collapsing to the ground, and CANNOT fight back or kill the enemy! "
-            "Deliver their final dying words (10-18 words): a death rattle, a curse upon their killer, or a farewell to comrades."
+            "YOU JUST TOOK A FATAL BLOW AND ARE DYING! You are collapsing and CANNOT fight back or kill the enemy! "
+            "Deliver your final dying words (10-18 words): a death rattle, a curse upon your killer, or a farewell to comrades."
         )
         tokens_limit = 110
     elif event == "DEFEND_LEADER":
+        angle = random.choice(DEFEND_LEADER_ANGLES)
         style_rule = (
-            "AN ENEMY IS ATTACKING YOU (THE LEADER)! You are taking a blow in defense. "
-            "Deliver an authoritative, arrogant, or furious Leader retort (2-3 sentences, 25-35 words), "
-            "mocking the attacker's insolence or promising swift doom."
+            f"ROLE: DEFENDING ARMY LEADER. {tg_name} ({tg_type}) is attacking you right now with [{weapon}]! "
+            f"{angle} Write 2-3 sentences (25-36 words) in first person. "
+            "Do NOT claim you attacked first; respond to their incoming strike!"
         )
-        tokens_limit = 180
+        tokens_limit = 185
     else:
-        is_epic = False
-        if sp_rank == "LEADER" or tg_rank == "LEADER":
-            is_epic = True
-        elif sp_rank == "HERO":
-            if not config["hero_epic_once"] or hero_scen_key not in hero_spoken_epic:
-                is_epic = True
-                hero_spoken_epic.add(hero_scen_key)
-
-        if sp_rank == "LEADER" or tg_rank == "LEADER":
+        if tg_rank == "LEADER":
+            angle = random.choice(BOSS_STRIKE_ANGLES)
             style_rule = (
-                "THIS CLASH INVOLVES AN ARMY LEADER! "
-                "Deliver a grand, commanding, dramatic warlord speech (3 sentences, 30-45 words) in first person! "
-                "Speak of fate, honor, vengeance, and crushing the enemy commander."
+                f"ROLE: ATTACKER STRIKING THE ENEMY LEADER ({tg_name}) WITH YOUR [{weapon}]! "
+                f"{angle} Write 2-3 sentences (25-40 words) in first person. "
+                "Remember: YOU are the one initiating the attack right now!"
             )
-            tokens_limit = 210
+            tokens_limit = 200
+        elif sp_rank == "LEADER":
+            style_rule = (
+                f"ROLE: ATTACKING ARMY LEADER striking a rank-and-file foe ({tg_type}) with your [{weapon}]. "
+                "Deliver a commanding, authoritative warlord remark (2 sentences, 18-28 words) in first person—do NOT call the regular soldier a 'commander' or 'leader'!"
+            )
+            tokens_limit = 150
         elif sp_rank == "HERO":
+            is_epic = (not config["hero_epic_once"] or hero_scen_key not in hero_spoken_epic)
             if is_epic:
+                hero_spoken_epic.add(hero_scen_key)
                 style_rule = (
-                    "YOU ARE A NAMED OFFICER AND VETERAN OF THE SQUAD! This is your spotlight moment in battle. "
-                    "Deliver a vivid, dramatic commander speech (3 sentences, 28-40 words) in first person: "
-                    "rally nearby soldiers, shout a battle cry, or issue a bold challenge to the foe!"
+                    f"ROLE: ATTACKER (NAMED OFFICER) charging at {tg_name} ({tg_type}) with your [{weapon}]! "
+                    "This is your spotlight moment: deliver a vivid, dramatic commander speech (2-3 sentences, 25-38 words) in first person, "
+                    "rallying nearby soldiers or issuing a bold battle cry!"
                 )
                 tokens_limit = 190
             else:
                 style_rule = (
-                    "You are a veteran officer. Deliver a punchy, confident tactical remark (12-18 words) "
-                    "with a hint of leadership or addressing your squad."
+                    f"ROLE: ATTACKER (VETERAN OFFICER) striking {tg_name} ({tg_type}) with your [{weapon}]. "
+                    "Deliver a punchy, confident tactical remark (12-18 words) in first person."
                 )
                 tokens_limit = 105
         else:
             style_rule = (
-                "You are an ordinary rank-and-file soldier. Deliver ONE short, lively, gritty battle cry (7-11 words) "
-                "strictly from your own perspective, without long speeches."
+                f"ROLE: ATTACKER (REGULAR SOLDIER) striking {tg_name} ({tg_type}) with your [{weapon}]. "
+                "Deliver ONE short, lively, gritty battle cry (7-12 words) strictly from your perspective as the attacker."
             )
-            tokens_limit = 75
+            tokens_limit = 80
 
     lang = config.get("language", "English")
     custom_style = ""
     if config.get("custom_style_prompt"):
-        custom_style = f"4. ADDITIONAL STYLE / TONE REQUIREMENT: {config['custom_style_prompt']}.\n"
+        custom_style = f"5. ADDITIONAL STYLE / TONE REQUIREMENT: {config['custom_style_prompt']}.\n"
 
     system_prompt = (
         f"Do not output reasoning or plans. Write ONLY the character's spoken dialogue in {lang}. "
         "You voice characters in the medieval fantasy tactics game Battle for Wesnoth.\n"
         "RULES:\n"
-        "1. Speak STRICTLY in first person as the character listed under 'SPEAKING NOW'. Never confuse yourself with the opponent!\n"
-        f"2. {style_rule}\n"
-        "3. FORBIDDEN: Do not use modern anachronisms (no popcorn, carnivals, etc.) and do not start lines with "
-        "'Your spells', 'Too much', 'Too little', or 'Let us see how'. No quotation marks and no asterisks.\n"
+        "1. Speak STRICTLY in first person as 'SPEAKING NOW'. Match grammatical gender to SPEAKING NOW's gender!\n"
+        "2. Respect biology and lore: mindless undead (skeletons, zombies), beasts, and constructs have no normal human lungs/flesh and speak accordingly (broken rasps, bone-rattles, growls, or eerie whispers), whereas intelligent liches/vampires/mortals speak coherently.\n"
+        f"3. {style_rule}\n"
+        "4. FORBIDDEN: Do not use modern anachronisms, quotation marks, or asterisks. NEVER cite percentages, stats, or game mechanics. NEVER reuse sentence templates or opening phrases from 'Recent lines'!\n"
         f"{custom_style}"
     )
 
     history_block = ""
     if recent_lines:
-        history_block = "\nRecent lines in this battle (DO NOT REPEAT THESE): " + " | ".join(recent_lines)
+        history_block = "\nRecent lines in this battle (STRICTLY AVOID REPEATING THESE PHRASES OR STRUCTURES): " + " | ".join(recent_lines)
 
-    opponent_block = (
-        "OPPONENT: None (self advancement)"
-        if event == "LEVEL_UP"
-        else f"OPPONENT: {tg_name} (rank: {tg_rank}, class: {tg_type}, race: {tg_race}, HP: {tg_hp}) | Weapon: {weapon}"
-    )
+    if event == "LEVEL_UP":
+        opponent_block = "OPPONENT: None (self advancement)"
+    elif event == "DEFEND_LEADER":
+        opponent_block = f"INCOMING ATTACKER: {tg_name} (rank: {tg_rank}, class: {tg_type}, race: {tg_race}, gender: {tg_gender}, HP: {tg_hp}) attacking you with [{weapon}]"
+    else:
+        opponent_block = f"DEFENDING TARGET: {tg_name} (rank: {tg_rank}, class: {tg_type}, race: {tg_race}, gender: {tg_gender}, HP: {tg_hp}) | Your attacking weapon: [{weapon}]"
 
     user_prompt = (
         f"Mission context: scenario '{scen_name}' (ID: {scen_id}), turn {turn}, time of day: {tod}, terrain: {terrain}\n"
         f"Event: {event}\n"
-        f"SPEAKING NOW (YOUR ROLE): {sp_name} (rank: {sp_rank}, level: {sp_lvl}, class: {sp_type}, race: {sp_race}, HP: {sp_hp}){wound_note}\n"
-        f"YOUR PERSONALITY & PROFILE: {persona}\n"
+        f"SPEAKING NOW (YOUR ROLE): {sp_name} (rank: {sp_rank}, level: {sp_lvl}, class: {sp_type}, race: {sp_race}, gender: {sp_gender}, HP: {sp_hp}){wound_note}\n"
+        f"YOUR PERSONALITY & VOICE: {persona}\n"
         f"{opponent_block}"
+        f"{tactical_note}"
         f"{history_block}\n"
         f"Direct spoken line in {lang}:"
     )
 
-    reply = call_llm_raw(system_prompt, user_prompt, max_tokens=tokens_limit, temp=0.88)
+    reply = call_llm_raw(system_prompt, user_prompt, max_tokens=tokens_limit, temp=0.90)
 
     if reply:
         recent_lines.append(reply)
@@ -491,16 +618,28 @@ while True:
                     tg = f"{info.get('TG_NAME')} [{tg_rank}] ({info.get('TG_TYPE')})"
                     print(f"\n[{event} ID:{req_id}] {sp} -> {tg}")
 
-                    if event == "DEFEND_LEADER" and not config["leader_defend_reply"]:
-                        stats["skipped"] += 1
-                        ai_reply = ""
+                    if event == "DEFEND_LEADER":
+                        if not config["leader_defend_reply"]:
+                            stats["skipped"] += 1
+                            ai_reply = ""
+                        else:
+                            allow, reason = should_leader_defend_speak(info)
+                            if not allow:
+                                stats["skipped"] += 1
+                                print(f"-> [Skipped: {reason}] (Spoken: {stats['spoken']}, Skipped: {stats['skipped']})")
+                                ai_reply = ""
+                            else:
+                                print(f"-> [Leader Trigger: {reason}]")
+                                ai_reply = build_reply(info)
+                                stats["spoken"] += 1
+                                print(f"-> Line ({stats['spoken']}): {ai_reply}")
                     elif event == "LEVEL_UP" and not config["level_up_reply"]:
                         stats["skipped"] += 1
                         ai_reply = ""
                     else:
                         if event == "DEATH":
                             chance = 100 if sp_rank in ("LEADER", "HERO") else config["regular_death_chance"]
-                        elif event in ("DEFEND_LEADER", "LEVEL_UP") or sp_rank == "LEADER" or tg_rank == "LEADER":
+                        elif event == "LEVEL_UP" or sp_rank == "LEADER" or tg_rank == "LEADER":
                             chance = 100
                         else:
                             chance = config["hero_chance"] if sp_rank == "HERO" else config["regular_chance"]
