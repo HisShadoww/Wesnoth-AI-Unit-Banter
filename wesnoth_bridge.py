@@ -51,6 +51,8 @@ CONFIG_FILE = os.path.join(ADDON_DIR, "bridge_config.json")
 
 DEFAULT_CONFIG = {
     "llm_url": "http://localhost:1234/v1/chat/completions",
+    "model": "",
+    "api_key": "",
     "language": "English",
     "regular_chance": 45,
     "hero_chance": 75,
@@ -61,7 +63,7 @@ DEFAULT_CONFIG = {
     "custom_style_prompt": ""
 }
 
-recent_lines = deque(maxlen=15)
+recent_lines = deque(maxlen=10)
 hero_spoken_epic = set()
 leader_state = {}
 stats = {"spoken": 0, "skipped": 0}
@@ -78,10 +80,19 @@ ARCHETYPES = [
     "superstitious soldier seeing bad omens and curses in every shadow"
 ]
 
+VIP_TRAIT_SEEDS = [
+    "a stern, pragmatic tactician who wastes no words and judges every move by cold efficiency",
+    "a sardonic, sharp-tongued veteran who masks battle fatigue behind dry, biting humor",
+    "a fierce, fiery zealot who speaks with passionate conviction and unyielding wrath",
+    "a calm, stoic protector who prioritizes the lives of their comrades over personal glory",
+    "an arrogant, theatrical aristocrat who treats war like a grand stage for their own legend",
+    "a grim, fatalistic realist who expects the worst yet refuses to yield an inch of ground"
+]
+
 DEFEND_LEADER_ANGLES = [
     "React with cold, aristocratic disdain—treat the attacker like a pesky insect beneath your notice.",
     "React with fierce battlefield fury—roar a threat about making an example of them in front of their army.",
-    "React with tactical confidence—bark a sharp remark mocking their technique or weapon choice.",
+    "React with tactical confidence—bark a sharp remark mocking their technique, positioning, or weapon choice.",
     "React with grim resolve—warn them that striking a commander carries a heavy blood price."
 ]
 
@@ -111,6 +122,14 @@ def save_json(path: str, data):
         print(f"Error saving {path}:", e)
 
 
+def mask_key(key: str) -> str:
+    if not key:
+        return "(none / local)"
+    if len(key) <= 8:
+        return "*" * len(key)
+    return f"{key[:4]}...{key[-4:]}"
+
+
 def ask_int(prompt: str, default_val: int) -> int:
     while True:
         raw = input(f"{prompt} [Enter = {default_val}]: ").strip()
@@ -121,60 +140,127 @@ def ask_int(prompt: str, default_val: int) -> int:
         print("Please enter a whole number between 0 and 100.")
 
 
-def setup_config() -> dict:
-    saved = load_json(CONFIG_FILE, None)
-    if saved and isinstance(saved, dict):
-        cfg = {**DEFAULT_CONFIG, **saved}
-        epic_txt = "Once per scenario + vs Leaders" if cfg["hero_epic_once"] else "Every attack"
-        def_txt = "Yes" if cfg["leader_defend_reply"] else "No"
-        lvl_txt = "Yes" if cfg["level_up_reply"] else "No"
-        style_txt = cfg["custom_style_prompt"] if cfg["custom_style_prompt"] else "(default)"
-        print("\nSaved configuration found:")
-        print(f"  - Dialogue language: {cfg['language']}")
-        print(f"  - Regular units talk chance: {cfg['regular_chance']}%")
-        print(f"  - Officers / Heroes (HERO) talk chance: {cfg['hero_chance']}%")
-        print(f"  - Regular units death speech chance: {cfg['regular_death_chance']}%")
-        print(f"  - Long dramatic speeches for HERO: {epic_txt}")
-        print(f"  - Leader retort when attacked: {def_txt}")
-        print(f"  - Triumph speech on Level Up: {lvl_txt}")
-        print(f"  - Custom style / tone: {style_txt}")
-        print(f"  - Local LLM API URL: {cfg['llm_url']}")
-        choice = input("\n[Enter] - load saved | [D] - reset to defaults | [N] - configure manually: ").strip().lower()
-        if choice == "":
-            return cfg
-        if choice == "d":
-            save_json(CONFIG_FILE, DEFAULT_CONFIG)
-            return DEFAULT_CONFIG.copy()
+def ask_bool(prompt: str, current_val: bool) -> bool:
+    cur_hint = "Y" if current_val else "N"
+    raw = input(f"{prompt} [Y/N, Enter = {cur_hint}]: ").strip().lower()
+    if raw == "":
+        return current_val
+    return raw in ("y", "yes", "1", "true")
+
+
+def ask_str(prompt: str, current_val: str, display_override: str = None) -> str:
+    shown = display_override if display_override is not None else (current_val if current_val else "(empty)")
+    raw = input(f"{prompt} [Enter = {shown}, '-' to clear]: ").strip()
+    if raw == "":
+        return current_val
+    if raw == "-":
+        return ""
+    return raw
+
+
+def clear_personas_interactive():
+    print()
+    print("!!! WARNING !!!")
+    print(f"This will permanently delete: {PERSONAS_FILE}")
+    print("All saved soldier archetypes and persistent Hero/Leader dossiers will be wiped")
+    print("across ALL campaigns, scenarios, and saved games!")
+    confirm = input("Type DELETE in all caps to confirm (or press Enter to cancel): ").strip()
+    if confirm == "DELETE":
+        if os.path.exists(PERSONAS_FILE):
+            try:
+                os.remove(PERSONAS_FILE)
+                print("-> All unit personas have been permanently deleted.")
+            except Exception as e:
+                print(f"-> Error deleting personas file: {e}")
+        else:
+            print("-> Personas file does not exist yet (nothing to delete).")
     else:
-        print("\nFirst run! Press [Enter] for recommended defaults or [N] to customize.")
-        choice = input("[Enter] - defaults (recommended) | [N] - configure manually: ").strip().lower()
-        if choice != "n":
-            save_json(CONFIG_FILE, DEFAULT_CONFIG)
-            return DEFAULT_CONFIG.copy()
+        print("-> Deletion cancelled. Unit personas were kept.")
 
-    print("\n--- Manual Configuration (Press Enter to keep default) ---")
-    lang_raw = input(f"Dialogue language (free text, e.g. English, Russian, German) [Enter = {DEFAULT_CONFIG['language']}]: ").strip()
-    language = lang_raw if lang_raw else DEFAULT_CONFIG["language"]
 
-    reg_ch = ask_int("Talk chance for regular soldiers (0-100%)", DEFAULT_CONFIG["regular_chance"])
-    hero_ch = ask_int("Talk chance for officers / HERO units (0-100%)", DEFAULT_CONFIG["hero_chance"])
-    death_ch = ask_int("Death speech chance for regular soldiers (0-100%)", DEFAULT_CONFIG["regular_death_chance"])
+def setup_config() -> dict:
+    while True:
+        saved = load_json(CONFIG_FILE, None)
+        current_personas = load_json(PERSONAS_FILE, {})
+        personas_count = len(current_personas) if isinstance(current_personas, dict) else 0
 
-    epic_raw = input("Limit long HERO speeches to 1st attack per scenario + vs Leaders? [Y/n, Enter = Y]: ").strip().lower()
-    epic_once = (epic_raw != "n")
+        if saved and isinstance(saved, dict):
+            cfg = {**DEFAULT_CONFIG, **saved}
+            epic_txt = "Once per scenario + vs Leaders" if cfg["hero_epic_once"] else "Every attack"
+            def_txt = "Yes" if cfg["leader_defend_reply"] else "No"
+            lvl_txt = "Yes" if cfg["level_up_reply"] else "No"
+            style_txt = cfg["custom_style_prompt"] if cfg["custom_style_prompt"] else "(default)"
+            model_txt = cfg["model"] if cfg["model"] else "(auto / server default)"
+            key_txt = mask_key(cfg["api_key"])
 
-    def_raw = input("Should Leaders retort when attacked in defense? [Y/n, Enter = Y]: ").strip().lower()
-    leader_def = (def_raw != "n")
+            print()
+            print("Saved configuration found:")
+            print(f"  - Dialogue language: {cfg['language']}")
+            print(f"  - Regular units talk chance: {cfg['regular_chance']}%")
+            print(f"  - Officers / Heroes (HERO) talk chance: {cfg['hero_chance']}%")
+            print(f"  - Regular units death speech chance: {cfg['regular_death_chance']}%")
+            print(f"  - Long dramatic speeches for HERO: {epic_txt}")
+            print(f"  - Leader retort when attacked: {def_txt}")
+            print(f"  - Triumph speech on Level Up: {lvl_txt}")
+            print(f"  - Custom style / tone: {style_txt}")
+            print(f"  - LLM API URL: {cfg['llm_url']}")
+            print(f"  - Model name: {model_txt}")
+            print(f"  - API Key: {key_txt}")
+            print(f"  - Saved unit personas in database: {personas_count}")
 
-    lvl_raw = input("Generate triumph speech when a unit levels up? [Y/n, Enter = Y]: ").strip().lower()
-    level_up = (lvl_raw != "n")
+            choice = input(
+                "\n[Enter] - load saved | [D] - reset defaults | [N] - edit manually | [C] - clear unit personas: "
+            ).strip().lower()
 
-    style_raw = input("Custom style / tone (e.g. 'grimdark', 'dry humor', Enter = empty/default): ").strip()
-    url_raw = input(f"Local LLM API URL [Enter = {DEFAULT_CONFIG['llm_url']}]: ").strip()
-    llm_url = url_raw if url_raw else DEFAULT_CONFIG["llm_url"]
+            if choice == "":
+                return cfg
+            if choice == "c":
+                clear_personas_interactive()
+                continue
+            if choice == "d":
+                save_json(CONFIG_FILE, DEFAULT_CONFIG)
+                return DEFAULT_CONFIG.copy()
+            if choice == "n":
+                base_cfg = cfg
+                break
+        else:
+            print()
+            print(f"First run! (Saved unit personas in database: {personas_count})")
+            choice = input(
+                "[Enter] - defaults (recommended) | [N] - configure manually | [C] - clear unit personas: "
+            ).strip().lower()
+
+            if choice == "c":
+                clear_personas_interactive()
+                continue
+            if choice != "n":
+                save_json(CONFIG_FILE, DEFAULT_CONFIG)
+                return DEFAULT_CONFIG.copy()
+            base_cfg = DEFAULT_CONFIG.copy()
+            break
+
+    print()
+    print("--- Manual Configuration (Press Enter to keep current value) ---")
+    language = ask_str("Dialogue language (free text, e.g. English, Russian, German)", base_cfg["language"])
+    reg_ch = ask_int("Talk chance for regular soldiers (0-100%)", base_cfg["regular_chance"])
+    hero_ch = ask_int("Talk chance for officers / HERO units (0-100%)", base_cfg["hero_chance"])
+    death_ch = ask_int("Death speech chance for regular soldiers (0-100%)", base_cfg["regular_death_chance"])
+    epic_once = ask_bool("Limit long HERO speeches to 1st attack per scenario + vs Leaders?", base_cfg["hero_epic_once"])
+    leader_def = ask_bool("Should Leaders retort when attacked in defense?", base_cfg["leader_defend_reply"])
+    level_up = ask_bool("Generate triumph speech when a unit levels up?", base_cfg["level_up_reply"])
+    style_raw = ask_str("Custom style / tone (e.g. 'grimdark', 'dry humor')", base_cfg["custom_style_prompt"])
+    llm_url = ask_str("LLM API URL (local or cloud OpenAI-compatible)", base_cfg["llm_url"])
+    model_name = ask_str("Model name (optional for LM Studio, required for cloud APIs)", base_cfg["model"])
+    api_key = ask_str(
+        "API Key (leave empty for local LM Studio / Ollama)",
+        base_cfg["api_key"],
+        display_override=mask_key(base_cfg["api_key"])
+    )
 
     new_cfg = {
         "llm_url": llm_url,
+        "model": model_name,
+        "api_key": api_key,
         "language": language,
         "regular_chance": reg_ch,
         "hero_chance": hero_ch,
@@ -188,7 +274,7 @@ def setup_config() -> dict:
     return new_cfg
 
 
-print("=== AI Unit Banter Bridge v3.8 for Battle for Wesnoth ===")
+print("=== AI Unit Banter Bridge v3.9 for Battle for Wesnoth ===")
 print(f"Detected Wesnoth userdata path: {USER_DIR}")
 
 if not os.path.isdir(ADDON_DIR):
@@ -222,14 +308,25 @@ def call_llm_raw(system_prompt: str, user_prompt: str, max_tokens: int = 180, te
             {"role": "user", "content": user_prompt}
         ],
         "temperature": temp,
-        "max_tokens": max_tokens,
-        "reasoning_effort": "none"
+        "max_tokens": max_tokens
     }
+
+    if config.get("model"):
+        payload["model"] = config["model"]
+
+    url_lower = config["llm_url"].lower()
+    if "localhost" in url_lower or "127.0.0.1" in url_lower:
+        payload["reasoning_effort"] = "none"
+
+    headers = {"Content-Type": "application/json"}
+    if config.get("api_key"):
+        headers["Authorization"] = f"Bearer {config['api_key']}"
+
     req_data = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(
         config["llm_url"],
         data=req_data,
-        headers={"Content-Type": "application/json"},
+        headers=headers,
         method="POST"
     )
     try:
@@ -242,6 +339,14 @@ def call_llm_raw(system_prompt: str, user_prompt: str, max_tokens: int = 180, te
             text = (msg.get("content") or "").strip()
             text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL).strip()
             return text.replace('"', "'").replace("\n", " ").strip()
+    except urllib.error.HTTPError as e:
+        err_body = ""
+        try:
+            err_body = e.read().decode("utf-8", errors="ignore")[:200]
+        except Exception:
+            pass
+        print(f"LLM HTTP error {e.code}: {e.reason} {err_body}")
+        return ""
     except urllib.error.URLError as e:
         print(f"LLM API connection error: {e}")
         return ""
@@ -255,19 +360,35 @@ def generate_vip_persona(name: str, unit_type: str, race: str, gender: str, rank
     if config.get("custom_style_prompt"):
         style_hint = f" Style / tone requirement: {config['custom_style_prompt']}."
 
+    existing_vips = [
+        v.get("persona", "")
+        for k, v in personas.items()
+        if isinstance(v, dict) and v.get("rank") in ("LEADER", "HERO") and v.get("persona")
+    ]
+    avoid_hint = ""
+    if existing_vips:
+        sample_existing = " | ".join(existing_vips[-5:])
+        avoid_hint = (
+            f" Make this character distinctly different in personality and speech style from existing heroes "
+            f"({sample_existing}). Do NOT repeat identical motivations or phrasing!"
+        )
+
+    trait_seed = random.choice(VIP_TRAIT_SEEDS)
+
     sys_p = (
         "Do not output chain-of-thought or reasoning. Write a very short roleplay character profile "
         "(strictly 1 sentence, under 22 words) for a Battle for Wesnoth character based on scenario lore: "
-        f"their personality and dramatic speaking style.{style_hint}"
+        f"their distinct personality and speaking style.{style_hint}{avoid_hint}"
     )
     usr_p = (
         f"Scenario: {scen_name} ({scen_id}). "
-        f"Character: {name} ({rank}, class: {unit_type}, race: {race}, gender: {gender}). Profile:"
+        f"Character: {name} ({rank}, class: {unit_type}, race: {race}, gender: {gender}). "
+        f"Core archetype direction: {trait_seed}. Profile:"
     )
-    bio = call_llm_raw(sys_p, usr_p, max_tokens=95, temp=0.7)
+    bio = call_llm_raw(sys_p, usr_p, max_tokens=95, temp=0.75)
     if bio:
         return bio
-    return "charismatic and dramatic commander speaking with authority and conviction"
+    return trait_seed
 
 
 def get_or_create_persona(info: dict) -> tuple[str, str]:
@@ -288,11 +409,14 @@ def get_or_create_persona(info: dict) -> tuple[str, str]:
             "if sentient, speak plainly like a common soldier."
         )
 
-    db_key = f"{scen_id}::{sp_id}::{sp_name}"
+    if sp_rank in ("LEADER", "HERO"):
+        db_key = f"VIP::{sp_id}::{sp_name}"
+    else:
+        db_key = f"{scen_id}::{sp_id}::{sp_name}"
 
     if db_key not in personas:
         if sp_rank in ("LEADER", "HERO"):
-            print(f"   [VIP Lore] Generating profile for {sp_name} ({sp_rank})...")
+            print(f"   [VIP Lore] Generating persistent profile for {sp_name} ({sp_rank})...")
             trait = generate_vip_persona(sp_name, sp_type, sp_race, sp_gender, sp_rank, scen_id, scen_name)
         else:
             trait = random.choice(ARCHETYPES)
@@ -306,6 +430,10 @@ def get_or_create_persona(info: dict) -> tuple[str, str]:
         }
         save_json(PERSONAS_FILE, personas)
         print(f"   [Persona: {sp_name} | {sp_rank}] {trait}")
+    else:
+        if personas[db_key].get("type") != sp_type:
+            personas[db_key]["type"] = sp_type
+            save_json(PERSONAS_FILE, personas)
 
     return db_key, personas[db_key]["persona"]
 
@@ -351,11 +479,9 @@ def get_wound_note(hp_str: str) -> str:
 
 
 def get_tactical_flavor(info: dict, event: str) -> str:
-    if event not in ("ATTACK", "DEFEND_LEADER"):
+    if event in ("DEATH", "LEVEL_UP"):
         return ""
 
-    # Only surface tactical cues ~45% of the time so units don't turn into stat-readers,
-    # unless effectiveness/terrain is extreme (<=50% or >=130% damage, or <=30% / >=70% defense).
     try:
         dmg_pct = int(info.get("DMG_PCT", "100"))
         sp_def = int(info.get("SP_DEF", "50"))
@@ -363,41 +489,54 @@ def get_tactical_flavor(info: dict, event: str) -> str:
     except ValueError:
         return ""
 
-    wtype = info.get("WTYPE", "weapon")
     weapon = info.get("WEAPON", "weapon")
-    cues = []
+    wtype = info.get("WTYPE", "")
+    sp_terrain = info.get("SP_TERRAIN", info.get("TERRAIN", "open ground"))
+    tg_terrain = info.get("TG_TERRAIN", info.get("TERRAIN", "open ground"))
+    hints = []
 
-    if event == "ATTACK":
-        if dmg_pct <= 60:
-            cues.append(f"your {weapon} ({wtype}) barely scratches their armor/body (glancing blows, arrows slipping past bones/plates)")
+    if event == "DEFEND_LEADER":
+        if dmg_pct <= 50:
+            hints.append(f"The attacker's [{weapon}] ({wtype}) barely scratches your tough armor or body—mock their ineffective weapon!")
         elif dmg_pct >= 120:
-            cues.append(f"your {weapon} ({wtype}) is devastating against this foe (crushing bones, burning flesh, shattering defenses)")
+            hints.append(f"The attacker's [{weapon}] ({wtype}) is dangerously effective against your kind—react to the real threat!")
+        if sp_def >= 70 and random.random() < 0.65:
+            hints.append(f"You hold strong defensive ground on your tile ({sp_terrain})—taunt them for trying to dislodge you!")
+    else:
+        if dmg_pct <= 50:
+            hints.append(
+                f"Your [{weapon}] ({wtype}) is heavily resisted by this enemy's body or armor—"
+                "mention vividly how your blows glance off, get stuck, or pass harmlessly through (no numbers/game terms)!"
+            )
+        elif dmg_pct <= 70 and random.random() < 0.45:
+            hints.append(
+                f"This enemy resists your [{weapon}] ({wtype})—briefly note their tough hide or armor."
+            )
+        elif dmg_pct >= 130:
+            hints.append(
+                f"Your [{weapon}] ({wtype}) is devastatingly effective against this foe—"
+                "vividly describe crushing bones, burning flesh, or shattering their weakness (no numbers/game terms)!"
+            )
+        elif dmg_pct >= 120 and random.random() < 0.50:
+            hints.append(
+                f"Your [{weapon}] ({wtype}) strikes a clear weakness on this foe."
+            )
 
-        if sp_def <= 30:
-            cues.append("you are fighting on terrible footing for your unit type (awkward terrain slowing you down)")
-        elif tg_def >= 70:
-            cues.append("the target has strong cover in this terrain and is hard to hit cleanly")
+        if sp_def <= 30 and random.random() < 0.65:
+            hints.append(
+                f"YOU are standing on terrible terrain ({sp_terrain}) that hinders your footing or mount—"
+                "complain about YOUR OWN bad footing/terrain, NOT the enemy's!"
+            )
+        elif tg_def >= 70 and random.random() < 0.55:
+            hints.append(
+                f"THE ENEMY is standing on {tg_terrain} which gives them great cover—"
+                f"comment on the enemy taking cover in {tg_terrain} (do NOT confuse it with your own tile {sp_terrain})!"
+            )
 
-    elif event == "DEFEND_LEADER":
-        if dmg_pct <= 60:
-            cues.append(f"their {weapon} ({wtype}) barely dents your armor/defenses")
-        elif dmg_pct >= 120:
-            cues.append(f"their {weapon} ({wtype}) hits your weak spot hard")
-
-        if sp_def >= 70:
-            cues.append("you hold a strong defensive position here")
-        elif sp_def <= 30:
-            cues.append("you are caught on poor defensive ground")
-
-    if not cues:
+    if not hints:
         return ""
-
-    extreme = (dmg_pct <= 50 or dmg_pct >= 130 or sp_def <= 30 or tg_def >= 70)
-    if not extreme and random.random() > 0.45:
-        return ""
-
-    picked = random.choice(cues)
-    return f"\nTACTICAL OBSERVATION (optional sensory flavor—weave naturally ONLY if it fits your character, NEVER mention percentages or game numbers): {picked}"
+    chosen = random.choice(hints)
+    return f" [TACTICAL CONTEXT: {chosen}]"
 
 
 def should_leader_defend_speak(info: dict) -> tuple[bool, str]:
@@ -473,7 +612,8 @@ def build_reply(info: dict) -> str:
     scen_name = info.get("SCEN_NAME", "Battle")
     weapon = info.get("WEAPON", "weapon")
     tod = info.get("TOD", "day")
-    terrain = info.get("TERRAIN", "flat")
+    sp_terrain = info.get("SP_TERRAIN", info.get("TERRAIN", "open ground"))
+    tg_terrain = info.get("TG_TERRAIN", info.get("TERRAIN", "open ground"))
     turn = info.get("TURN", "1")
 
     _, persona = get_or_create_persona(info)
@@ -504,7 +644,7 @@ def build_reply(info: dict) -> str:
     elif event == "DEFEND_LEADER":
         angle = random.choice(DEFEND_LEADER_ANGLES)
         style_rule = (
-            f"ROLE: DEFENDING ARMY LEADER. {tg_name} ({tg_type}) is attacking you right now with [{weapon}]! "
+            f"ROLE: DEFENDING ARMY LEADER standing on [{sp_terrain}]. {tg_name} ({tg_type}, standing on [{tg_terrain}]) is attacking you right now with [{weapon}]! "
             f"{angle} Write 2-3 sentences (25-36 words) in first person. "
             "Do NOT claim you attacked first; respond to their incoming strike!"
         )
@@ -513,14 +653,14 @@ def build_reply(info: dict) -> str:
         if tg_rank == "LEADER":
             angle = random.choice(BOSS_STRIKE_ANGLES)
             style_rule = (
-                f"ROLE: ATTACKER STRIKING THE ENEMY LEADER ({tg_name}) WITH YOUR [{weapon}]! "
+                f"ROLE: ATTACKER standing on [{sp_terrain}], STRIKING THE ENEMY LEADER ({tg_name}, standing on [{tg_terrain}]) WITH YOUR [{weapon}]! "
                 f"{angle} Write 2-3 sentences (25-40 words) in first person. "
                 "Remember: YOU are the one initiating the attack right now!"
             )
             tokens_limit = 200
         elif sp_rank == "LEADER":
             style_rule = (
-                f"ROLE: ATTACKING ARMY LEADER striking a rank-and-file foe ({tg_type}) with your [{weapon}]. "
+                f"ROLE: ATTACKING ARMY LEADER standing on [{sp_terrain}], striking a rank-and-file foe ({tg_type}, on [{tg_terrain}]) with your [{weapon}]. "
                 "Deliver a commanding, authoritative warlord remark (2 sentences, 18-28 words) in first person—do NOT call the regular soldier a 'commander' or 'leader'!"
             )
             tokens_limit = 150
@@ -529,20 +669,20 @@ def build_reply(info: dict) -> str:
             if is_epic:
                 hero_spoken_epic.add(hero_scen_key)
                 style_rule = (
-                    f"ROLE: ATTACKER (NAMED OFFICER) charging at {tg_name} ({tg_type}) with your [{weapon}]! "
+                    f"ROLE: ATTACKER (NAMED OFFICER) on [{sp_terrain}], charging at {tg_name} ({tg_type}, on [{tg_terrain}]) with your [{weapon}]! "
                     "This is your spotlight moment: deliver a vivid, dramatic commander speech (2-3 sentences, 25-38 words) in first person, "
                     "rallying nearby soldiers or issuing a bold battle cry!"
                 )
                 tokens_limit = 190
             else:
                 style_rule = (
-                    f"ROLE: ATTACKER (VETERAN OFFICER) striking {tg_name} ({tg_type}) with your [{weapon}]. "
+                    f"ROLE: ATTACKER (VETERAN OFFICER) on [{sp_terrain}], striking {tg_name} ({tg_type}, on [{tg_terrain}]) with your [{weapon}]. "
                     "Deliver a punchy, confident tactical remark (12-18 words) in first person."
                 )
                 tokens_limit = 105
         else:
             style_rule = (
-                f"ROLE: ATTACKER (REGULAR SOLDIER) striking {tg_name} ({tg_type}) with your [{weapon}]. "
+                f"ROLE: ATTACKER (REGULAR SOLDIER) on [{sp_terrain}], striking {tg_name} ({tg_type}, on [{tg_terrain}]) with your [{weapon}]. "
                 "Deliver ONE short, lively, gritty battle cry (7-12 words) strictly from your perspective as the attacker."
             )
             tokens_limit = 80
@@ -557,30 +697,36 @@ def build_reply(info: dict) -> str:
         "You voice characters in the medieval fantasy tactics game Battle for Wesnoth.\n"
         "RULES:\n"
         "1. Speak STRICTLY in first person as 'SPEAKING NOW'. Match grammatical gender to SPEAKING NOW's gender!\n"
-        "2. Respect biology and lore: mindless undead (skeletons, zombies), beasts, and constructs have no normal human lungs/flesh and speak accordingly (broken rasps, bone-rattles, growls, or eerie whispers), whereas intelligent liches/vampires/mortals speak coherently.\n"
+        "2. Match vocal mannerisms strictly to the speaker's nature and intellect: civilized, articulate beings speak in clean speech without animalistic growls, snarls, or written onomatopoeia, whereas feral beasts, mindless undead, monstrous brutes, and savage tribes may punctuate speech with guttural roars, bone-rattles, or hisses.\n"
         f"3. {style_rule}\n"
-        "4. FORBIDDEN: Do not use modern anachronisms, quotation marks, or asterisks. NEVER cite percentages, stats, or game mechanics. NEVER reuse sentence templates or opening phrases from 'Recent lines'!\n"
+        "4. FORBIDDEN: Do not use modern anachronisms, game-mechanic percentages, quotation marks, or asterisks. Never mix up your own terrain with the opponent's terrain! NEVER copy sentence templates or vocal tics from 'Recent lines'—vary your vocabulary and sentence structure!\n"
         f"{custom_style}"
     )
 
     history_block = ""
     if recent_lines:
-        history_block = "\nRecent lines in this battle (STRICTLY AVOID REPEATING THESE PHRASES OR STRUCTURES): " + " | ".join(recent_lines)
+        history_block = "\nRecent lines in this battle (STRICTLY AVOID REPEATING THESE PHRASES OR VOCAL TICS): " + " | ".join(recent_lines)
 
     if event == "LEVEL_UP":
         opponent_block = "OPPONENT: None (self advancement)"
     elif event == "DEFEND_LEADER":
-        opponent_block = f"INCOMING ATTACKER: {tg_name} (rank: {tg_rank}, class: {tg_type}, race: {tg_race}, gender: {tg_gender}, HP: {tg_hp}) attacking you with [{weapon}]"
+        opponent_block = (
+            f"INCOMING ATTACKER: {tg_name} (rank: {tg_rank}, class: {tg_type}, race: {tg_race}, gender: {tg_gender}, "
+            f"standing on: {tg_terrain}, HP: {tg_hp}) attacking you with [{weapon}]"
+        )
     else:
-        opponent_block = f"DEFENDING TARGET: {tg_name} (rank: {tg_rank}, class: {tg_type}, race: {tg_race}, gender: {tg_gender}, HP: {tg_hp}) | Your attacking weapon: [{weapon}]"
+        opponent_block = (
+            f"DEFENDING TARGET: {tg_name} (rank: {tg_rank}, class: {tg_type}, race: {tg_race}, gender: {tg_gender}, "
+            f"standing on: {tg_terrain}, HP: {tg_hp}) | Your attacking weapon: [{weapon}]"
+        )
 
     user_prompt = (
-        f"Mission context: scenario '{scen_name}' (ID: {scen_id}), turn {turn}, time of day: {tod}, terrain: {terrain}\n"
+        f"Mission context: scenario '{scen_name}' (ID: {scen_id}), turn {turn}, time of day: {tod}\n"
         f"Event: {event}\n"
-        f"SPEAKING NOW (YOUR ROLE): {sp_name} (rank: {sp_rank}, level: {sp_lvl}, class: {sp_type}, race: {sp_race}, gender: {sp_gender}, HP: {sp_hp}){wound_note}\n"
+        f"SPEAKING NOW (YOUR ROLE): {sp_name} (rank: {sp_rank}, level: {sp_lvl}, class: {sp_type}, race: {sp_race}, gender: {sp_gender}, "
+        f"your tile terrain: {sp_terrain}, HP: {sp_hp}){wound_note}{tactical_note}\n"
         f"YOUR PERSONALITY & VOICE: {persona}\n"
         f"{opponent_block}"
-        f"{tactical_note}"
         f"{history_block}\n"
         f"Direct spoken line in {lang}:"
     )
