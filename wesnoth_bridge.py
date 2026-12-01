@@ -76,6 +76,7 @@ MODE_LABELS = {
 
 
 recent_lines = deque(maxlen=10)
+unit_recent_lines = {}
 hero_spoken_epic = set()
 leader_state = {}
 stats = {"spoken": 0, "skipped": 0, "cached": 0}
@@ -301,7 +302,7 @@ def setup_config() -> dict:
                 "Scenario pre-generated cache",
                 "All pre-generated / cached battle lines in scenario_matrix.json will be wiped!"
             )
-print("=== AI Unit Banter Bridge v4.1 for Battle for Wesnoth ===")
+print("=== AI Unit Banter Bridge v4.1.2 for Battle for Wesnoth ===")
 print(f"Detected Wesnoth userdata path: {USER_DIR}")
 
 if not os.path.isdir(ADDON_DIR):
@@ -325,9 +326,16 @@ matrix_db = load_json(MATRIX_FILE, {"pools": {}, "meta": {}})
 def write_wml_reply(req_id: str, text: str):
     mode = config.get("generation_mode", "realtime")
     wml_out = f'[reply]\n\tid="{req_id}"\n\ttext="{text}"\n\tmode="{mode}"\n[/reply]\n'
-    with open(TMP_FILE, "w", encoding="utf-8") as f:
+    for attempt in range(5):
+        try:
+            with open(TMP_FILE, "w", encoding="utf-8") as f:
+                f.write(wml_out)
+            os.replace(TMP_FILE, REPLY_FILE)
+            return
+        except PermissionError:
+            time.sleep(0.02)
+    with open(REPLY_FILE, "w", encoding="utf-8") as f:
         f.write(wml_out)
-    os.replace(TMP_FILE, REPLY_FILE)
 
 
 for old_file in (PERSIST_FILE, REPLY_FILE):
@@ -339,6 +347,7 @@ for old_file in (PERSIST_FILE, REPLY_FILE):
             pass
 
 write_wml_reply("0", "")
+
 
 
 def clean_line(text: str) -> str:
@@ -402,7 +411,7 @@ def generate_vip_persona(name: str, unit_type: str, race: str, gender: str, rank
     sys_p = (
         "Do not output chain-of-thought. Write a very short, original roleplay profile (strictly 1 sentence, under 22 words) "
         "for a Battle for Wesnoth unit based on its race, class, name, and experience level (level 0-1 = rookie/apprentice, level 2 = seasoned fighter, level 3+ = elite veteran): "
-        "if sapient, describe a vivid, grounded personality and speaking style fitting their rank and class; "
+        "if sapient (including mounted riders like Wolf Riders or Knights—always describe the sapient rider, NEVER the mount!), describe a vivid, grounded personality, temperament, and speaking style fitting their rank and class for a combatant in a brutal medieval war (avoid overly pacifist or polite saintly traits unless the class is a healer; do NOT mention specific weapons, since actual gear varies); "
         f"if a non-sapient beast, insect, monster, or mindless undead, describe ONLY its primal instincts and animal sounds (no human traits).{style_hint}{avoid_hint}"
     )
     usr_p = (
@@ -427,7 +436,7 @@ def evolve_persona_on_levelup(old_trait: str, name: str, old_type: str, new_type
         "Do not output chain-of-thought. Update a Battle for Wesnoth character's 1-sentence profile (under 22 words) "
         "after they survived combat and advanced in rank (level 2 = seasoned fighter, level 3+ = elite veteran). "
         "STRICTLY PRESERVE their original core flaw, quirk, humor, or speech habit—do NOT turn nervous or quirky characters into generic 'confident stoic veterans'; "
-        "instead, adapt their existing quirk to their new class and gear (if non-sapient beast/monster, reflect only greater ferocity and size)."
+        "instead, adapt their existing quirk to their new rank and class without inventing specific weapon names (if non-sapient beast/monster, reflect only greater ferocity and size)."
     )
     usr_p = (
         f"Character: {name} ({rank}, race: {race}, gender: {gender.upper()}), promoted from [{old_type}] to [{new_type}] (now level {new_lvl}). "
@@ -456,7 +465,7 @@ def get_or_create_persona(info: dict, skip_vip_llm: bool = False) -> tuple[str, 
             "sentient soldiers speak plainly."
         )
 
-    db_key = f"VIP::{sp_id}::{sp_name}" if sp_rank in ("LEADER", "HERO") else f"{scen_id}::{sp_id}::{sp_name}"
+    db_key = f"VIP::{sp_id}::{sp_name}" if sp_rank in ("LEADER", "HERO") else f"UNIT::{sp_id}::{sp_name}"
 
     if db_key not in personas:
         if sp_name == "Unnamed" and sp_rank != "LEADER":
@@ -502,7 +511,7 @@ def cleanup_fallen_soldier(info: dict):
     sp_name = info.get("SP_NAME", "Unnamed")
     sp_rank = info.get("SP_RANK", "REGULAR")
     scen_id = info.get("SCEN_ID", "default")
-    db_key = f"{scen_id}::{sp_id}::{sp_name}"
+    db_key = f"UNIT::{sp_id}::{sp_name}"
     if sp_rank == "REGULAR" and db_key in personas:
         del personas[db_key]
         save_json(PERSONAS_FILE, personas)
@@ -627,7 +636,7 @@ def generate_mega_batch(batch_items: list[tuple[str, dict]], count: int = 3, avo
         "Feral beasts, giant insects/arachnids/cephalopods (scorpions, spiders, bats, tentacles, sea monsters), and mindless zombies (Walking Corpse, Soulless) CANNOT speak human words—instead, write a vivid, atmospheric 1-sentence stage direction describing their physical movement, predatory instinct, or creature sound (e.g., tentacles lashing from the dark water, chitinous mandibles clicking, a wet rattling gasp). "
         "Sentient undead (Skeletons, Ghosts, Ghouls, Liches) MAY utter grim, chilling 5-10 word threats or death rattles in first person.\n"
         "3. Make lines vivid, theatrical, and full of personality—never generic or dry. When a terrain is given, weave it naturally into 1-2 lines without forcing it into every single line.\n"
-        "4. No quotation marks inside strings, no asterisks, no game stats."
+        f"4. Inflect all terrain and weapon names naturally according to {lang} grammar (no raw uninflected nouns), no quotation marks inside strings, no asterisks, no game stats."
     )
     usr_p = (
         f"Context: Battle for Wesnoth tactical combat. Generate {count} expressive, unique lines per Key in {lang}:\n"
@@ -1096,7 +1105,7 @@ def _build_realtime_reply_inner(info: dict) -> str:
 
     # Skip heavy VIP lore generation when an enemy officer dies on the spot
     skip_vip = (event == "DEATH" and sp_rank in ("HERO", "LEADER"))
-    _, persona = get_or_create_persona(info, skip_vip_llm=skip_vip)
+    db_key, persona = get_or_create_persona(info, skip_vip_llm=skip_vip)
 
     hero_scen_key = f"{scen_id}::{sp_id}"
     wound_note = "" if event in ("DEATH", "LEVEL_UP") else get_wound_note(sp_hp)
@@ -1120,18 +1129,18 @@ def _build_realtime_reply_inner(info: dict) -> str:
     elif event == "DEATH":
         if sp_rank in ("LEADER", "HERO"):
             style_rule = (
-                f"YOU JUST TOOK A FATAL BLOW FROM {tg_name} ({tg_type}, STRICT GENDER: {tg_gender.upper()}, wielding [{weapon}]) AND ARE DYING! "
+                f"YOU JUST TOOK A FATAL BLOW FROM YOUR ENEMY KILLER {tg_name} ({tg_type}, STRICT GENDER: {tg_gender.upper()}, wielding [{weapon}]) AND ARE DYING! "
                 "You are collapsing and CANNOT fight back! CRITICAL: Do NOT repeat or paraphrase your own previous attack line from 'Recent lines'! "
-                "If sapient, deliver dramatic, memorable final words (2 sentences, 20-32 words) in first person fitting your personality; "
+                "If sapient, deliver grim, bitter, or defiant final words (2 sentences, 20-32 words) in first person fitting your personality (never politely praise or bless your enemy killer unless your persona is a saintly healer); "
                 "if a non-sapient beast, monster, or tentacle, write ONLY a vivid 1-sentence stage direction describing its death throes and collapse (10-16 words, NO spoken human words)."
             )
             tokens_limit = 180
         else:
             style_rule = (
-                f"YOU JUST TOOK A FATAL BLOW FROM {tg_name} ({tg_type}, STRICT GENDER: {tg_gender.upper()}, wielding [{weapon}]) AND ARE DYING! "
-                "You are collapsing and CANNOT fight back! CRITICAL: Do NOT repeat or paraphrase your own previous attack line from 'Recent lines'! "
-                "If sapient, utter final dying words, a curse, or farewell (8-16 words) in first person matching your personality; "
-                "if a non-sapient beast, monster, or mindless undead, write ONLY a vivid 1-sentence stage direction describing its death throes, fading rasp, or collapse (8-15 words, NO spoken human words)!"
+                f"YOU JUST TOOK A FATAL BLOW FROM YOUR ENEMY KILLER {tg_name} ({tg_type}, STRICT GENDER: {tg_gender.upper()}, wielding [{weapon}]) AND ARE DYING! "
+                "You are collapsing and CANNOT fight back! CRITICAL: Do NOT repeat or paraphrase your own previous attack line OR copy the sentence structure/ending of recent death lines in 'Recent lines'! "
+                "If sapient or sentient undead, utter bitter, defiant, or grim final dying words or a curse against your killer (7-14 words) in first person (never politely praise or bless your enemy); "
+                "if a non-sapient beast, monster, or mindless zombie, write ONLY a vivid 1-sentence stage direction describing its death throes, fading rasp, or collapse (8-15 words, NO spoken human words)!"
             )
             tokens_limit = 110
     elif event == "DEFEND_LEADER":
@@ -1201,7 +1210,7 @@ def _build_realtime_reply_inner(info: dict) -> str:
         "Feral beasts, giant insects/arachnids/cephalopods (scorpions, spiders, bats, tentacles, sea monsters), and mindless zombies (Walking Corpse, Soulless) CANNOT speak human words—instead, write a vivid, atmospheric 1-sentence stage direction describing their physical movement, predatory instinct, or creature sound (e.g., tentacles lashing from the dark water, chitinous mandibles clicking, a wet rattling gasp). "
         "Sentient undead (Skeletons, Ghosts, Ghouls, Liches) MAY utter grim, chilling 5-10 word threats or death rattles in first person.\n"
         f"3. {style_rule}\n"
-        "4. FORBIDDEN: Do not use modern anachronisms, game-mechanic percentages, quotation marks, or asterisks. Never mix up your own terrain with the opponent's terrain! NEVER copy sentence templates from 'Recent lines'!\n"
+        f"4. FORBIDDEN: Do not use modern anachronisms, game-mechanic percentages, quotation marks, or asterisks. Use natural {lang} grammar, never mix up your own terrain with the opponent's terrain, and avoid repeating 'Recent lines'.\n"
         f"{custom_style}"
     )
 
@@ -1219,6 +1228,10 @@ def _build_realtime_reply_inner(info: dict) -> str:
             f"DEFENDING TARGET: {tg_name} (rank: {tg_rank}, class: {tg_type}, race: {tg_race}, STRICT GENDER: {tg_gender.upper()}, "
             f"standing on: {tg_terrain}, HP: {tg_hp}) | Your attacking weapon: [{weapon}]"
         )
+    my_prev = unit_recent_lines.get(db_key, []) if db_key else []
+    self_history_block = "\nYour own previous lines in this battle (DO NOT repeat or reuse the same phrasing): " + " | ".join(my_prev) if my_prev else ""
+    history_block = "\nRecent lines in this battle (STRICTLY AVOID REPEATING): " + " | ".join(recent_lines) if recent_lines else ""
+
 
     user_prompt = (
         f"Mission context: scenario '{scen_name}' (ID: {scen_id}), turn {turn}, time of day: {tod}\n"
@@ -1227,14 +1240,19 @@ def _build_realtime_reply_inner(info: dict) -> str:
         f"your tile terrain: {sp_terrain}, HP: {sp_hp}){wound_note}{tactical_note}\n"
         f"{f'YOUR PERSONALITY & VOICE: {persona}' + chr(10) if persona else ''}"
         f"{opponent_block}"
-        f"{history_block}\n"
-        f"Output ONLY the spoken line (or pure third-person stage direction for non-sapient creatures, referring to the target by name/class rather than 'you') in {lang}:"
+        f"{history_block}"
+        f"{self_history_block}\n"
+        f"Line in {lang} (spoken dialogue, or third-person stage direction if non-sapient creature):"
     )
+
 
     reply = clean_line(call_llm_raw(system_prompt, user_prompt, max_tokens=tokens_limit, temp=0.90))
     if reply:
         recent_lines.append(reply)
+        if db_key:
+            unit_recent_lines.setdefault(db_key, deque(maxlen=2)).append(reply)
     return reply
+
 print(f"\nConfiguration active [{MODE_LABELS.get(config['generation_mode'])}]! Waiting for Wesnoth...\n")
 last_id = None
 
@@ -1271,7 +1289,7 @@ while True:
                         sp_name = info.get("SP_NAME", "Unnamed")
                         sp_rank = info.get("SP_RANK", "REGULAR")
                         scen_id = info.get("SCEN_ID", "default")
-                        db_key = f"VIP::{sp_id}::{sp_name}" if sp_rank in ("LEADER", "HERO") else f"{scen_id}::{sp_id}::{sp_name}"
+                        db_key = f"VIP::{sp_id}::{sp_name}" if sp_rank in ("LEADER", "HERO") else f"UNIT::{sp_id}::{sp_name}"
                         if db_key in personas and personas[db_key].get("persona"):
                             desc = personas[db_key]["persona"]
                         elif not config.get("use_archetypes", False) and config.get("generation_mode") == "realtime":
