@@ -65,6 +65,7 @@ DEFAULT_CONFIG = {
     "leader_defend_reply": True,
     "level_up_reply": True,
     "custom_style_prompt": "",
+    "use_archetypes": False,
     "debug_mode": False,
 }
 
@@ -248,7 +249,8 @@ def setup_config() -> dict:
         mode_short = cfg["generation_mode"]
 
         print("\n=== Settings Menu ===")
-        print(f"  [1] Language & Style       ({cfg['language']} | Style: {style_txt})")
+        arch_txt = "Presets" if cfg.get("use_archetypes", False) else "AI-Gen"
+        print(f"  [1] Language & Style       ({cfg['language']} | Style: {style_txt} | Persona: {arch_txt})")
         print(f"  [2] Talk Chances & Pacing  (Reg: {cfg['regular_chance']}% | Hero: {cfg['hero_chance']}% | Death: {cfg['regular_death_chance']}% | Epic: {'Once' if cfg['hero_epic_once'] else 'All'})")
         print(f"  [3] Combat Triggers        (Boss Retorts: {'Yes' if cfg['leader_defend_reply'] else 'No'} | Level-Up: {'Yes' if cfg['level_up_reply'] else 'No'} | Debug: {'Yes' if cfg['debug_mode'] else 'No'})")
         print(f"  [4] LLM & Generation Mode  (Mode: {mode_short} | Model: {model_txt} | Key: {mask_key(cfg['api_key'])})")
@@ -262,6 +264,7 @@ def setup_config() -> dict:
         elif choice == "1":
             cfg["language"] = ask_str("Dialogue language (e.g. English, Russian, German)", cfg["language"])
             cfg["custom_style_prompt"] = ask_str("Custom style / tone (e.g. 'grimdark', 'dry humor')", cfg["custom_style_prompt"])
+            cfg["use_archetypes"] = ask_bool("Use preset archetypes for regular units (No = unique AI-generated personality per unit)?", cfg.get("use_archetypes", False))
             save_json(CONFIG_FILE, cfg)
         elif choice == "2":
             cfg["regular_chance"] = ask_int("Talk chance for regular soldiers (0-100%)", cfg["regular_chance"])
@@ -298,7 +301,7 @@ def setup_config() -> dict:
                 "Scenario pre-generated cache",
                 "All pre-generated / cached battle lines in scenario_matrix.json will be wiped!"
             )
-print("=== AI Unit Banter Bridge v4.0 for Battle for Wesnoth ===")
+print("=== AI Unit Banter Bridge v4.1 for Battle for Wesnoth ===")
 print(f"Detected Wesnoth userdata path: {USER_DIR}")
 
 if not os.path.isdir(ADDON_DIR):
@@ -381,46 +384,75 @@ def call_llm_raw(system_prompt: str, user_prompt: str, max_tokens: int = 180, te
         return ""
 
 
-def generate_vip_persona(name: str, unit_type: str, race: str, gender: str, rank: str, scen_id: str, scen_name: str) -> str:
+def generate_vip_persona(name: str, unit_type: str, race: str, gender: str, rank: str, lvl: str, scen_id: str, scen_name: str) -> str:
     style_hint = f" Style / tone requirement: {config['custom_style_prompt']}." if config.get("custom_style_prompt") else ""
-    existing_vips = [
+    existing_profiles = [
         v.get("persona", "")
         for v in personas.values()
-        if isinstance(v, dict) and v.get("rank") in ("LEADER", "HERO") and v.get("persona")
+        if isinstance(v, dict) and v.get("persona")
     ]
     avoid_hint = ""
-    if existing_vips:
-        avoid_hint = f" Make this character distinctly different from existing heroes ({' | '.join(existing_vips[-5:])})."
+    if existing_profiles:
+        avoid_hint = f" Make this character's personality distinctly different from these recent units: {' | '.join(existing_profiles[-6:])}."
 
-    trait_seed = random.choice(VIP_TRAIT_SEEDS)
+    seed_hint = ""
+    if config.get("use_archetypes", False):
+        seed_hint = f" Core archetype direction (adapt to level {lvl}): {random.choice(VIP_TRAIT_SEEDS)}."
+
     sys_p = (
-        "Do not output chain-of-thought. Write a very short roleplay character profile "
-        "(strictly 1 sentence, under 22 words) for a Battle for Wesnoth character based on scenario lore: "
-        f"their distinct personality and speaking style.{style_hint}{avoid_hint}"
+        "Do not output chain-of-thought. Write a very short, original roleplay profile (strictly 1 sentence, under 22 words) "
+        "for a Battle for Wesnoth unit based on its race, class, name, and experience level (level 0-1 = rookie/apprentice, level 2 = seasoned fighter, level 3+ = elite veteran): "
+        "if sapient, describe a vivid, grounded personality and speaking style fitting their rank and class; "
+        f"if a non-sapient beast, insect, monster, or mindless undead, describe ONLY its primal instincts and animal sounds (no human traits).{style_hint}{avoid_hint}"
     )
     usr_p = (
         f"Scenario: {scen_name} ({scen_id}). "
-        f"Character: {name} ({rank}, class: {unit_type}, race: {race}, gender: {gender.upper()}). "
-        f"Core archetype direction: {trait_seed}. Profile:"
+        f"Unit: {name} (rank: {rank}, level: {lvl}, class: {unit_type}, race: {race}, gender: {gender.upper()})."
+        f"{seed_hint} Original 1-sentence profile:"
     )
-    bio = clean_line(call_llm_raw(sys_p, usr_p, max_tokens=95, temp=0.75))
-    return bio if bio else trait_seed
+    bio = clean_line(call_llm_raw(sys_p, usr_p, max_tokens=95, temp=0.85))
+    return bio if bio else random.choice(VIP_TRAIT_SEEDS)
+
+
+
+def evolve_persona_on_levelup(old_trait: str, name: str, old_type: str, new_type: str, new_lvl: str, race: str, gender: str, rank: str) -> str:
+    if not old_trait:
+        return ""
+    if "nervous rookie" in old_trait:
+        return next((a for a in ARCHETYPES if "cold-blooded" in a), old_trait)
+    if old_trait in ARCHETYPES:
+        return old_trait
+
+    sys_p = (
+        "Do not output chain-of-thought. Update a Battle for Wesnoth character's 1-sentence profile (under 22 words) "
+        "after they survived combat and advanced in rank (level 2 = seasoned fighter, level 3+ = elite veteran). "
+        "STRICTLY PRESERVE their original core flaw, quirk, humor, or speech habit—do NOT turn nervous or quirky characters into generic 'confident stoic veterans'; "
+        "instead, adapt their existing quirk to their new class and gear (if non-sapient beast/monster, reflect only greater ferocity and size)."
+    )
+    usr_p = (
+        f"Character: {name} ({rank}, race: {race}, gender: {gender.upper()}), promoted from [{old_type}] to [{new_type}] (now level {new_lvl}). "
+        f"Previous profile: {old_trait}. Evolved 1-sentence profile:"
+    )
+    evolved = clean_line(call_llm_raw(sys_p, usr_p, max_tokens=95, temp=0.75))
+    return evolved if evolved else old_trait
 
 
 def get_or_create_persona(info: dict, skip_vip_llm: bool = False) -> tuple[str, str]:
+    event = info.get("EVENT", "ATTACK")
     sp_id = info.get("SP_ID", "unknown")
     sp_name = info.get("SP_NAME", "Unnamed")
     sp_type = info.get("SP_TYPE", "Unit")
     sp_race = info.get("SP_RACE", "unknown")
     sp_gender = info.get("SP_GENDER", "male")
     sp_rank = info.get("SP_RANK", "REGULAR")
+    sp_lvl = info.get("SP_LVL", "1")
     scen_id = info.get("SCEN_ID", "default")
     scen_name = info.get("SCEN_NAME", "Battle")
 
     if sp_name == "Unnamed":
         return "", (
             f"nameless rank-and-file unit (class: {sp_type}, race: {sp_race}, gender: {sp_gender.upper()}). "
-            "Adapt your voice dynamically to your nature: mindless undead, beasts, or constructs use broken rasps or growls; "
+            "Adapt your voice strictly to your biological nature: mindless undead, beasts, or constructs use ONLY broken rasps, hisses, or growls (no human speech); "
             "sentient soldiers speak plainly."
         )
 
@@ -429,9 +461,16 @@ def get_or_create_persona(info: dict, skip_vip_llm: bool = False) -> tuple[str, 
     if db_key not in personas:
         if sp_rank in ("LEADER", "HERO"):
             if skip_vip_llm:
-                return db_key, random.choice(VIP_TRAIT_SEEDS)
+                return db_key, ""
             print(f"   [VIP Lore] Generating persistent profile for {sp_name} ({sp_rank})...")
-            trait = generate_vip_persona(sp_name, sp_type, sp_race, sp_gender, sp_rank, scen_id, scen_name)
+            trait = generate_vip_persona(sp_name, sp_type, sp_race, sp_gender, sp_rank, sp_lvl, scen_id, scen_name)
+        elif not config.get("use_archetypes", False):
+            if skip_vip_llm or config.get("generation_mode") != "realtime":
+                return db_key, ""
+            if event == "DEATH":
+                return db_key, ""
+            print(f"   [Unit Lore] Generating profile for {sp_name} ({sp_type})...")
+            trait = generate_vip_persona(sp_name, sp_type, sp_race, sp_gender, sp_rank, sp_lvl, scen_id, scen_name)
         else:
             trait = random.choice(ARCHETYPES)
         personas[db_key] = {
@@ -441,10 +480,19 @@ def get_or_create_persona(info: dict, skip_vip_llm: bool = False) -> tuple[str, 
         save_json(PERSONAS_FILE, personas)
         print(f"   [Persona: {sp_name} | {sp_rank}] {trait}")
     elif personas[db_key].get("type") != sp_type:
+        old_type = personas[db_key].get("type", "Unit")
+        old_trait = personas[db_key].get("persona", "")
         personas[db_key]["type"] = sp_type
+        if old_trait and (sp_rank in ("LEADER", "HERO") or random.random() < 0.75):
+            new_trait = evolve_persona_on_levelup(old_trait, sp_name, old_type, sp_type, sp_lvl, sp_race, sp_gender, sp_rank)
+            if new_trait != old_trait:
+                debug_log(f"Persona Before [{sp_name} ({old_type})]: {old_trait}")
+                personas[db_key]["persona"] = new_trait
+                print(f"   [Persona Evolved: {sp_name} -> {sp_type}] {new_trait}")
         save_json(PERSONAS_FILE, personas)
 
     return db_key, personas[db_key]["persona"]
+
 
 
 def cleanup_fallen_soldier(info: dict):
@@ -467,6 +515,8 @@ def parse_payload(payload: str) -> dict:
 
 
 def get_archetype_tag(persona_desc: str) -> str:
+    if not config.get("use_archetypes", False):
+        return "free"
     exact_map = {
         ARCHETYPES[0]: "boastful",
         ARCHETYPES[1]: "grumpy",
@@ -520,14 +570,20 @@ def generate_mega_batch(batch_items: list[tuple[str, dict]], count: int = 3, avo
 
         if ev == "LEVEL_UP":
             if sp_rank in ("LEADER", "HERO"):
-                task = f"grand, triumphant level-up speeches (2-3 sentences, 25-38 words) upon advancing to {u_type}, rallying allies and swearing victory"
+                task = (
+                    f"grand, triumphant level-up speeches (2-3 sentences, 25-38 words) upon advancing to {u_type}, rallying allies and swearing victory—"
+                    "or terrifying predatory roars/screeches and raw dominance (8-14 words, NO human speech) if non-sapient beast/monster"
+                )
             else:
-                task = f"vivid, proud level-up battle cries (1-2 sentences, 14-22 words) upon advancing to {u_type} and growing stronger in battle"
+                task = (
+                    f"vivid, proud level-up battle cries (1-2 sentences, 14-22 words) upon advancing to {u_type}—"
+                    "or triumphant predatory roars/screeches and raw surge of strength (6-12 words, NO human speech) if non-sapient beast/monster"
+                )
         elif ev == "DEATH":
             if sp_rank in ("LEADER", "HERO"):
-                task = "dramatic, memorable final words (2 sentences, 20-32 words) upon taking a fatal blow—a defiant curse or solemn farewell"
+                task = "dramatic, memorable final words (2 sentences, 20-32 words) upon taking a fatal blow—or dying animal/monster sounds if non-sapient"
             else:
-                task = "vivid final dying breaths (12-20 words) upon taking a fatal blow—a death rattle, curse upon the killer, or farewell to comrades"
+                task = "vivid final dying breaths (8-16 words) matching your biological nature—final words/curse if sapient, or dying animal/undead sounds and pain if non-sapient (NO human speech for beasts/corpses)"
         elif ev == "DEFEND_LEADER":
             loc = f" while holding ground on {terrain}" if terrain else ""
             task = f"commanding, dramatic leader retorts (2-3 sentences, 25-38 words) when struck in battle{loc}—displaying authority, wrath, or aristocratic disdain"
@@ -551,7 +607,13 @@ def generate_mega_batch(batch_items: list[tuple[str, dict]], count: int = 3, avo
         )
         av = avoid_map.get(key)
         av_str = f" | Avoid: {' / '.join(av[-3:])}" if av else ""
-        specs.append(f'- Key "{key}": voice {who}, personality [{meta["persona_desc"]}], write {count} rich, distinct {task}.{av_str}')
+        p_txt = (
+            f"personality [{meta['persona_desc']}], "
+            if meta.get("persona_desc") else
+            "give each of the 3 lines a DISTINCT angle or temperament strictly matching their biological nature (if sapient soldier: varied personalities; if beast/zombie: varied primal instincts/sounds), "
+        )
+        specs.append(f'- Key "{key}": voice {who}, {p_txt}write {count} rich, distinct {task}.{av_str}')
+
 
     sys_p = (
         f"Output ONLY a valid JSON object mapping each requested Key to an array of {count} distinct strings in {lang}. "
@@ -559,8 +621,9 @@ def generate_mega_batch(batch_items: list[tuple[str, dict]], count: int = 3, avo
         f"You voice characters in the medieval fantasy tactics game Battle for Wesnoth.{style}\n"
         "RULES:\n"
         "1. Speak strictly in first person, matching each speaker's grammatical gender.\n"
-        "2. Autonomously infer each creature's nature, anatomy, and intellect from its class and race (including exotic or modded races): "
-        "civilized mortals speak articulately without animal growls; feral beasts, mindless undead, monsters, spirits, or constructs must use fitting rasps, hisses, roars, or eerie echoes matching their physical form.\n"
+        "2. BIOLOGICAL REALISM: Civilized mortals speak articulately without animal growls. "
+        "Feral beasts, giant insects/arachnids (scorpions, spiders, bats), and mindless zombies (Walking Corpse, Soulless) CANNOT speak human words—express ONLY raw instincts and species-appropriate sounds. "
+        "Sentient undead (Skeletons, Ghosts, Ghouls, Liches) MAY utter grim, chilling 5-10 word threats or death rattles fitting their undead nature.\n"
         "3. Make lines vivid, theatrical, and full of personality—never generic or dry. When a terrain is given, weave it naturally into 1-2 lines without forcing it into every single line.\n"
         "4. No quotation marks inside strings, no asterisks, no game stats."
     )
@@ -681,6 +744,8 @@ def prewarm_scenario_worker(passport: dict, gen_id: int):
         ("professional", ARCHETYPES[4]),
     ]
 
+    if not config.get("use_archetypes", False):
+        arch_pairs = [("free", "")]
 
     for u_type, u_race, u_gender, adv_list in units:
         if u_type in leader_only_types:
@@ -1039,41 +1104,53 @@ def _build_realtime_reply_inner(info: dict) -> str:
         if sp_rank in ("LEADER", "HERO"):
             style_rule = (
                 f"YOU JUST LEVELED UP TO RANK {sp_lvl} ({sp_type})! "
-                "Deliver a triumphant, inspiring speech (2-3 sentences, 25-38 words) in first person: "
-                "celebrate your newfound strength, rally your troops, and swear victory!"
+                "React according to your true biological nature: if sapient, deliver a triumphant, inspiring speech (2-3 sentences, 25-38 words) in first person, celebrating your strength and rallying troops; "
+                "if a non-sapient beast or monster, emit ONLY a terrifying predatory roar/screech and raw surge of dominance (8-14 words, NO human speech)!"
             )
             tokens_limit = 190
         else:
             style_rule = (
                 f"YOU JUST LEVELED UP TO RANK {sp_lvl} ({sp_type})! "
-                "Deliver one vivid, proud exclamation (10-16 words) in first person about growing stronger in battle."
+                "React according to your true biological nature: if sapient, deliver one vivid, proud exclamation (10-16 words) in first person about growing stronger in battle; "
+                "if a non-sapient beast or monster, emit ONLY a triumphant predatory roar/screech and raw surge of strength (6-12 words, NO human speech)!"
             )
             tokens_limit = 95
     elif event == "DEATH":
         style_rule = (
-            "YOU JUST TOOK A FATAL BLOW AND ARE DYING! You are collapsing and CANNOT fight back or kill the enemy! "
-            "Deliver your final dying words (10-18 words): a death rattle, a curse upon your killer, or a farewell to comrades."
+            "YOU JUST TOOK A FATAL BLOW AND ARE DYING! You are collapsing and CANNOT fight back! "
+            "React strictly according to your true biological nature (8-16 words): "
+            "if sapient, utter final dying words, a curse, or farewell; "
+            "if a non-sapient beast, monster, or mindless undead, emit ONLY dying animal/undead sounds and fading pain (6-13 words, NO human speech)!"
         )
-        tokens_limit = 110
+        tokens_limit = 95
     elif event == "DEFEND_LEADER":
-        angle = random.choice(DEFEND_LEADER_ANGLES)
+        if config.get("use_archetypes", False):
+            angle_hint = random.choice(DEFEND_LEADER_ANGLES)
+        else:
+            angle_hint = "React vividly and unpredictably—stay strictly true to your unique personality, reacting to the attacker, their weapon, and the flow of battle."
         style_rule = (
-            f"ROLE: DEFENDING ARMY LEADER standing on [{sp_terrain}]. {tg_name} ({tg_type}, STRICT GENDER: {tg_gender.upper()}, standing on [{tg_terrain}]) is attacking you right now with [{weapon}]! "
-            f"{angle} Write 2-3 sentences (25-36 words) in first person. Do NOT claim you attacked first!"
+            f"ROLE: DEFENDING LEADER on [{sp_terrain}]. {tg_name} ({tg_type}, STRICT GENDER: {tg_gender.upper()}, on [{tg_terrain}]) is attacking you with [{weapon}]! "
+            f"If sapient: {angle_hint} Write 2-3 sentences (25-36 words) in first person without claiming you attacked first. "
+            "If a non-sapient beast or monster: unleash ONLY a primal roar/hiss and savage territorial threat (8-15 words, NO human speech)!"
         )
         tokens_limit = 185
     else:
         if tg_rank == "LEADER":
-            angle = random.choice(BOSS_STRIKE_ANGLES)
+            if config.get("use_archetypes", False):
+                strike_hint = random.choice(BOSS_STRIKE_ANGLES)
+            else:
+                strike_hint = "Deliver a vivid, memorable 2-3 sentence challenge or retort aimed directly at the enemy leader—staying strictly true to your unique personality and current combat situation!"
             style_rule = (
-                f"ROLE: ATTACKER standing on [{sp_terrain}], STRIKING THE ENEMY LEADER ({tg_name}, STRICT GENDER: {tg_gender.upper()}, standing on [{tg_terrain}]) WITH YOUR [{weapon}]! "
-                f"{angle} Write 2-3 sentences (25-40 words) in first person."
+                f"ROLE: ATTACKER on [{sp_terrain}], STRIKING THE ENEMY LEADER ({tg_name}, STRICT GENDER: {tg_gender.upper()}, on [{tg_terrain}]) WITH [{weapon}]! "
+                f"If sapient: {strike_hint} Write 2-3 sentences (25-40 words) in first person. "
+                "If a non-sapient beast, monster, or mindless undead: emit ONLY primal predatory sounds and aggression (6-13 words, NO human speech)!"
             )
             tokens_limit = 200
         elif sp_rank == "LEADER":
             style_rule = (
-                f"ROLE: ATTACKING ARMY LEADER standing on [{sp_terrain}], striking a rank-and-file foe ({tg_type}, STRICT GENDER: {tg_gender.upper()}, on [{tg_terrain}]) with your [{weapon}]. "
-                "Deliver a commanding, authoritative warlord remark (2 sentences, 18-28 words) in first person."
+                f"ROLE: ATTACKING LEADER on [{sp_terrain}], striking {tg_type} (STRICT GENDER: {tg_gender.upper()}, on [{tg_terrain}]) with [{weapon}]. "
+                "If sapient, deliver a commanding warlord remark (2 sentences, 18-28 words); "
+                "if a non-sapient beast or monster, emit ONLY a primal roar/hiss and raw aggression (8-14 words, NO human speech)!"
             )
             tokens_limit = 150
         elif sp_rank == "HERO":
@@ -1081,20 +1158,22 @@ def _build_realtime_reply_inner(info: dict) -> str:
             if is_epic:
                 hero_spoken_epic.add(hero_scen_key)
                 style_rule = (
-                    f"ROLE: ATTACKER (NAMED OFFICER) on [{sp_terrain}], charging at {tg_name} ({tg_type}, STRICT GENDER: {tg_gender.upper()}, on [{tg_terrain}]) with your [{weapon}]! "
-                    "Deliver a vivid, dramatic commander speech (2-3 sentences, 25-38 words) in first person!"
+                    f"ROLE: ATTACKER (NOTABLE COMBATANT) on [{sp_terrain}], charging at {tg_name} ({tg_type}, STRICT GENDER: {tg_gender.upper()}, on [{tg_terrain}]) with [{weapon}]! "
+                    "React vividly according to your true biological nature: if sapient, deliver a dramatic speech (2-3 sentences, 25-38 words); "
+                    "if a non-sapient beast or monster, emit ONLY brief creature vocalizations and raw predatory impulse (6-13 words, NO human speech)!"
                 )
                 tokens_limit = 190
             else:
                 style_rule = (
-                    f"ROLE: ATTACKER (VETERAN OFFICER) on [{sp_terrain}], striking {tg_name} ({tg_type}, STRICT GENDER: {tg_gender.upper()}, on [{tg_terrain}]) with your [{weapon}]. "
-                    "Deliver a punchy, confident tactical remark (12-18 words) in first person."
+                    f"ROLE: ATTACKER (VETERAN COMBATANT) on [{sp_terrain}], striking {tg_name} ({tg_type}, STRICT GENDER: {tg_gender.upper()}, on [{tg_terrain}]) with [{weapon}]. "
+                    "If sapient, deliver a punchy tactical remark (12-18 words); if a non-sapient beast/monster, emit ONLY brief creature sounds and raw instinct (6-12 words)."
                 )
                 tokens_limit = 105
         else:
             style_rule = (
-                f"ROLE: ATTACKER (REGULAR SOLDIER) on [{sp_terrain}], striking {tg_name} ({tg_type}, STRICT GENDER: {tg_gender.upper()}, on [{tg_terrain}]) with your [{weapon}]. "
-                "Deliver ONE short, lively, gritty battle cry (7-12 words) strictly from your perspective as the attacker."
+                f"ROLE: ATTACKER (REGULAR COMBATANT) on [{sp_terrain}], striking {tg_name} ({tg_type}, STRICT GENDER: {tg_gender.upper()}, on [{tg_terrain}]) with [{weapon}]. "
+                "If sapient, deliver ONE short, lively battle cry (7-12 words) as the attacker; "
+                "if a non-sapient beast, monster, or mindless undead, emit ONLY brief creature sounds and raw instinct (6-11 words, NO human speech)!"
             )
             tokens_limit = 80
 
@@ -1106,7 +1185,9 @@ def _build_realtime_reply_inner(info: dict) -> str:
         "You voice characters in the medieval fantasy tactics game Battle for Wesnoth.\n"
         "RULES:\n"
         f"1. Speak STRICTLY in first person as 'SPEAKING NOW'. Match YOUR grammatical gender ({sp_gender.upper()}) and address the opponent strictly by THEIR stated gender ({tg_gender.upper()})—never guess gender from names!\n"
-        "2. Match vocal mannerisms strictly to the speaker's nature and intellect: civilized beings speak cleanly without animal growls; feral beasts, mindless undead, and savage monsters may use rasps or roars.\n"
+        "2. BIOLOGICAL REALISM: Civilized beings speak cleanly without animal growls. "
+        "Feral beasts, giant insects/arachnids (scorpions, spiders, bats), and mindless zombies (Walking Corpse, Soulless) CANNOT speak human words—express ONLY raw instincts and species-appropriate sounds (never copy clicks/hisses from other species in Recent lines). "
+        "Sentient undead (Skeletons, Ghosts, Ghouls, Liches) MAY utter grim, chilling 5-10 word threats or death rattles fitting their undead nature.\n"
         f"3. {style_rule}\n"
         "4. FORBIDDEN: Do not use modern anachronisms, game-mechanic percentages, quotation marks, or asterisks. Never mix up your own terrain with the opponent's terrain! NEVER copy sentence templates from 'Recent lines'!\n"
         f"{custom_style}"
@@ -1132,7 +1213,7 @@ def _build_realtime_reply_inner(info: dict) -> str:
         f"Event: {event}\n"
         f"SPEAKING NOW (YOUR ROLE): {sp_name} (rank: {sp_rank}, level: {sp_lvl}, class: {sp_type}, race: {sp_race}, STRICT GENDER: {sp_gender.upper()}, "
         f"your tile terrain: {sp_terrain}, HP: {sp_hp}){wound_note}{tactical_note}\n"
-        f"YOUR PERSONALITY & VOICE: {persona}\n"
+        f"{f'YOUR PERSONALITY & VOICE: {persona}' + chr(10) if persona else ''}"
         f"{opponent_block}"
         f"{history_block}\n"
         f"Direct spoken line in {lang}:"
@@ -1171,6 +1252,21 @@ while True:
                         if mode == "smart_pool":
                             prewarm_gen += 1
                             threading.Thread(target=prewarm_scenario_worker, args=(info, prewarm_gen), daemon=True).start()
+                        continue
+
+                    if event == "INSPECT":
+                        sp_id = info.get("SP_ID", "unknown")
+                        sp_name = info.get("SP_NAME", "Unnamed")
+                        sp_rank = info.get("SP_RANK", "REGULAR")
+                        scen_id = info.get("SCEN_ID", "default")
+                        db_key = f"VIP::{sp_id}::{sp_name}" if sp_rank in ("LEADER", "HERO") else f"{scen_id}::{sp_id}::{sp_name}"
+                        if db_key in personas and personas[db_key].get("persona"):
+                            desc = personas[db_key]["persona"]
+                        elif not config.get("use_archetypes", False) and config.get("generation_mode") == "realtime":
+                            _, desc = get_or_create_persona(info)
+                        else:
+                            desc = "No persona assigned yet (unit has not spoken in combat)."
+                        write_wml_reply(req_id, desc)
                         continue
 
 
