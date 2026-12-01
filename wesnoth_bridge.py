@@ -459,6 +459,8 @@ def get_or_create_persona(info: dict, skip_vip_llm: bool = False) -> tuple[str, 
     db_key = f"VIP::{sp_id}::{sp_name}" if sp_rank in ("LEADER", "HERO") else f"{scen_id}::{sp_id}::{sp_name}"
 
     if db_key not in personas:
+        if sp_name == "Unnamed" and sp_rank != "LEADER":
+            return db_key, ""
         if sp_rank in ("LEADER", "HERO"):
             if skip_vip_llm:
                 return db_key, ""
@@ -621,9 +623,9 @@ def generate_mega_batch(batch_items: list[tuple[str, dict]], count: int = 3, avo
         f"You voice characters in the medieval fantasy tactics game Battle for Wesnoth.{style}\n"
         "RULES:\n"
         "1. Speak strictly in first person, matching each speaker's grammatical gender.\n"
-        "2. BIOLOGICAL REALISM: Civilized mortals speak articulately without animal growls. "
-        "Feral beasts, giant insects/arachnids (scorpions, spiders, bats), and mindless zombies (Walking Corpse, Soulless) CANNOT speak human words—express ONLY raw instincts and species-appropriate sounds. "
-        "Sentient undead (Skeletons, Ghosts, Ghouls, Liches) MAY utter grim, chilling 5-10 word threats or death rattles fitting their undead nature.\n"
+        "2. BIOLOGICAL REALISM: Civilized beings speak cleanly in first person without animal growls. "
+        "Feral beasts, giant insects/arachnids/cephalopods (scorpions, spiders, bats, tentacles, sea monsters), and mindless zombies (Walking Corpse, Soulless) CANNOT speak human words—instead, write a vivid, atmospheric 1-sentence stage direction describing their physical movement, predatory instinct, or creature sound (e.g., tentacles lashing from the dark water, chitinous mandibles clicking, a wet rattling gasp). "
+        "Sentient undead (Skeletons, Ghosts, Ghouls, Liches) MAY utter grim, chilling 5-10 word threats or death rattles in first person.\n"
         "3. Make lines vivid, theatrical, and full of personality—never generic or dry. When a terrain is given, weave it naturally into 1-2 lines without forcing it into every single line.\n"
         "4. No quotation marks inside strings, no asterisks, no game stats."
     )
@@ -1105,24 +1107,33 @@ def _build_realtime_reply_inner(info: dict) -> str:
             style_rule = (
                 f"YOU JUST LEVELED UP TO RANK {sp_lvl} ({sp_type})! "
                 "React according to your true biological nature: if sapient, deliver a triumphant, inspiring speech (2-3 sentences, 25-38 words) in first person, celebrating your strength and rallying troops; "
-                "if a non-sapient beast or monster, emit ONLY a terrifying predatory roar/screech and raw surge of dominance (8-14 words, NO human speech)!"
+                "if a non-sapient beast, monster, or tentacle, write ONLY a vivid 1-sentence stage direction describing it growing larger, fiercer, and letting out a dominant roar/splash (10-16 words, NO spoken human words)!"
             )
             tokens_limit = 190
         else:
             style_rule = (
                 f"YOU JUST LEVELED UP TO RANK {sp_lvl} ({sp_type})! "
                 "React according to your true biological nature: if sapient, deliver one vivid, proud exclamation (10-16 words) in first person about growing stronger in battle; "
-                "if a non-sapient beast or monster, emit ONLY a triumphant predatory roar/screech and raw surge of strength (6-12 words, NO human speech)!"
+                "if a non-sapient beast, monster, or mindless zombie, write ONLY a vivid 1-sentence stage direction describing its surge of feral strength or terrifying transformation (8-14 words, NO spoken human words)!"
             )
             tokens_limit = 95
     elif event == "DEATH":
-        style_rule = (
-            "YOU JUST TOOK A FATAL BLOW AND ARE DYING! You are collapsing and CANNOT fight back! "
-            "React strictly according to your true biological nature (8-16 words): "
-            "if sapient, utter final dying words, a curse, or farewell; "
-            "if a non-sapient beast, monster, or mindless undead, emit ONLY dying animal/undead sounds and fading pain (6-13 words, NO human speech)!"
-        )
-        tokens_limit = 95
+        if sp_rank in ("LEADER", "HERO"):
+            style_rule = (
+                f"YOU JUST TOOK A FATAL BLOW FROM {tg_name} ({tg_type}, STRICT GENDER: {tg_gender.upper()}, wielding [{weapon}]) AND ARE DYING! "
+                "You are collapsing and CANNOT fight back! CRITICAL: Do NOT repeat or paraphrase your own previous attack line from 'Recent lines'! "
+                "If sapient, deliver dramatic, memorable final words (2 sentences, 20-32 words) in first person fitting your personality; "
+                "if a non-sapient beast, monster, or tentacle, write ONLY a vivid 1-sentence stage direction describing its death throes and collapse (10-16 words, NO spoken human words)."
+            )
+            tokens_limit = 180
+        else:
+            style_rule = (
+                f"YOU JUST TOOK A FATAL BLOW FROM {tg_name} ({tg_type}, STRICT GENDER: {tg_gender.upper()}, wielding [{weapon}]) AND ARE DYING! "
+                "You are collapsing and CANNOT fight back! CRITICAL: Do NOT repeat or paraphrase your own previous attack line from 'Recent lines'! "
+                "If sapient, utter final dying words, a curse, or farewell (8-16 words) in first person matching your personality; "
+                "if a non-sapient beast, monster, or mindless undead, write ONLY a vivid 1-sentence stage direction describing its death throes, fading rasp, or collapse (8-15 words, NO spoken human words)!"
+            )
+            tokens_limit = 110
     elif event == "DEFEND_LEADER":
         if config.get("use_archetypes", False):
             angle_hint = random.choice(DEFEND_LEADER_ANGLES)
@@ -1131,7 +1142,7 @@ def _build_realtime_reply_inner(info: dict) -> str:
         style_rule = (
             f"ROLE: DEFENDING LEADER on [{sp_terrain}]. {tg_name} ({tg_type}, STRICT GENDER: {tg_gender.upper()}, on [{tg_terrain}]) is attacking you with [{weapon}]! "
             f"If sapient: {angle_hint} Write 2-3 sentences (25-36 words) in first person without claiming you attacked first. "
-            "If a non-sapient beast or monster: unleash ONLY a primal roar/hiss and savage territorial threat (8-15 words, NO human speech)!"
+            "If a non-sapient beast, monster, or tentacle: write ONLY a vivid 1-sentence stage direction describing its savage counter-lunge, roar, or thrashing (10-16 words, NO spoken human words)!"
         )
         tokens_limit = 185
     else:
@@ -1143,14 +1154,14 @@ def _build_realtime_reply_inner(info: dict) -> str:
             style_rule = (
                 f"ROLE: ATTACKER on [{sp_terrain}], STRIKING THE ENEMY LEADER ({tg_name}, STRICT GENDER: {tg_gender.upper()}, on [{tg_terrain}]) WITH [{weapon}]! "
                 f"If sapient: {strike_hint} Write 2-3 sentences (25-40 words) in first person. "
-                "If a non-sapient beast, monster, or mindless undead: emit ONLY primal predatory sounds and aggression (6-13 words, NO human speech)!"
+                "If a non-sapient beast, monster, or mindless undead: write ONLY a vivid 1-sentence stage direction describing its vicious attack, lunge, and creature sounds (8-15 words, NO spoken human words)!"
             )
             tokens_limit = 200
         elif sp_rank == "LEADER":
             style_rule = (
                 f"ROLE: ATTACKING LEADER on [{sp_terrain}], striking {tg_type} (STRICT GENDER: {tg_gender.upper()}, on [{tg_terrain}]) with [{weapon}]. "
                 "If sapient, deliver a commanding warlord remark (2 sentences, 18-28 words); "
-                "if a non-sapient beast or monster, emit ONLY a primal roar/hiss and raw aggression (8-14 words, NO human speech)!"
+                "if a non-sapient beast, monster, or tentacle, write ONLY a vivid 1-sentence stage direction describing its brutal strike and predatory sound (10-16 words, NO spoken human words)!"
             )
             tokens_limit = 150
         elif sp_rank == "HERO":
@@ -1160,34 +1171,35 @@ def _build_realtime_reply_inner(info: dict) -> str:
                 style_rule = (
                     f"ROLE: ATTACKER (NOTABLE COMBATANT) on [{sp_terrain}], charging at {tg_name} ({tg_type}, STRICT GENDER: {tg_gender.upper()}, on [{tg_terrain}]) with [{weapon}]! "
                     "React vividly according to your true biological nature: if sapient, deliver a dramatic speech (2-3 sentences, 25-38 words); "
-                    "if a non-sapient beast or monster, emit ONLY brief creature vocalizations and raw predatory impulse (6-13 words, NO human speech)!"
+                    "if a non-sapient beast, monster, or tentacle, write ONLY a vivid 1-2 sentence stage direction describing its sudden strike, movement, and creature sounds (12-20 words, NO spoken human words)!"
                 )
                 tokens_limit = 190
             else:
                 style_rule = (
                     f"ROLE: ATTACKER (VETERAN COMBATANT) on [{sp_terrain}], striking {tg_name} ({tg_type}, STRICT GENDER: {tg_gender.upper()}, on [{tg_terrain}]) with [{weapon}]. "
-                    "If sapient, deliver a punchy tactical remark (12-18 words); if a non-sapient beast/monster, emit ONLY brief creature sounds and raw instinct (6-12 words)."
+                    "If sapient, deliver a punchy tactical remark (12-18 words); if a non-sapient beast, monster, or tentacle, write ONLY a vivid 1-sentence stage direction describing its lunge, instinct, or sound (8-15 words, NO spoken human words)."
                 )
                 tokens_limit = 105
         else:
             style_rule = (
                 f"ROLE: ATTACKER (REGULAR COMBATANT) on [{sp_terrain}], striking {tg_name} ({tg_type}, STRICT GENDER: {tg_gender.upper()}, on [{tg_terrain}]) with [{weapon}]. "
                 "If sapient, deliver ONE short, lively battle cry (7-12 words) as the attacker; "
-                "if a non-sapient beast, monster, or mindless undead, emit ONLY brief creature sounds and raw instinct (6-11 words, NO human speech)!"
+                "if a non-sapient beast, monster, or mindless undead, write ONLY a vivid 1-sentence stage direction describing its physical action, instinct, or creature sound (8-14 words, NO spoken human words)!"
             )
             tokens_limit = 80
+
 
     lang = config.get("language", "English")
     custom_style = f"5. ADDITIONAL STYLE / TONE REQUIREMENT: {config['custom_style_prompt']}.\n" if config.get("custom_style_prompt") else ""
 
     system_prompt = (
-        f"Do not output reasoning or plans. Write ONLY the character's spoken dialogue in {lang}. "
-        "You voice characters in the medieval fantasy tactics game Battle for Wesnoth.\n"
+        f"Do not output reasoning or plans. Write ONLY the character's spoken line or creature action description in {lang}. "
+        "You voice characters and narrate non-sapient creatures in the medieval fantasy tactics game Battle for Wesnoth.\n"
         "RULES:\n"
-        f"1. Speak STRICTLY in first person as 'SPEAKING NOW'. Match YOUR grammatical gender ({sp_gender.upper()}) and address the opponent strictly by THEIR stated gender ({tg_gender.upper()})—never guess gender from names!\n"
-        "2. BIOLOGICAL REALISM: Civilized beings speak cleanly without animal growls. "
-        "Feral beasts, giant insects/arachnids (scorpions, spiders, bats), and mindless zombies (Walking Corpse, Soulless) CANNOT speak human words—express ONLY raw instincts and species-appropriate sounds (never copy clicks/hisses from other species in Recent lines). "
-        "Sentient undead (Skeletons, Ghosts, Ghouls, Liches) MAY utter grim, chilling 5-10 word threats or death rattles fitting their undead nature.\n"
+        f"1. For sapient beings and sentient undead, speak STRICTLY in first person as 'SPEAKING NOW', matching YOUR grammatical gender ({sp_gender.upper()}) and addressing the opponent strictly by THEIR stated gender ({tg_gender.upper()}). For non-sapient beasts, monsters, and mindless zombies, write a brief third-person stage direction instead of speech.\n"
+        "2. BIOLOGICAL REALISM: Civilized beings speak cleanly in first person without animal growls. "
+        "Feral beasts, giant insects/arachnids/cephalopods (scorpions, spiders, bats, tentacles, sea monsters), and mindless zombies (Walking Corpse, Soulless) CANNOT speak human words—instead, write a vivid, atmospheric 1-sentence stage direction describing their physical movement, predatory instinct, or creature sound (e.g., tentacles lashing from the dark water, chitinous mandibles clicking, a wet rattling gasp). "
+        "Sentient undead (Skeletons, Ghosts, Ghouls, Liches) MAY utter grim, chilling 5-10 word threats or death rattles in first person.\n"
         f"3. {style_rule}\n"
         "4. FORBIDDEN: Do not use modern anachronisms, game-mechanic percentages, quotation marks, or asterisks. Never mix up your own terrain with the opponent's terrain! NEVER copy sentence templates from 'Recent lines'!\n"
         f"{custom_style}"
@@ -1216,7 +1228,7 @@ def _build_realtime_reply_inner(info: dict) -> str:
         f"{f'YOUR PERSONALITY & VOICE: {persona}' + chr(10) if persona else ''}"
         f"{opponent_block}"
         f"{history_block}\n"
-        f"Direct spoken line in {lang}:"
+        f"Output ONLY the spoken line (or pure third-person stage direction for non-sapient creatures, referring to the target by name/class rather than 'you') in {lang}:"
     )
 
     reply = clean_line(call_llm_raw(system_prompt, user_prompt, max_tokens=tokens_limit, temp=0.90))
