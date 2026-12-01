@@ -4,6 +4,8 @@
 ![Python](https://img.shields.io/badge/Python-3.8%2B-green)
 ![Dependencies](https://img.shields.io/badge/Dependencies-None-brightgreen)
 
+**Gameplay Video (v4.1):** [Watch Full Campaign Scenario Playthrough on YouTube](https://youtu.be/KPvMiFPTTeA?si=iSLjlDXSA5kerbWz)
+
 Bring your *Battle for Wesnoth* (1.18+) campaigns and skirmishes to life with dynamic, context-aware unit dialogue powered by a local or cloud LLM (**LM Studio**, **Ollama**, **KoboldCpp**, **OpenRouter**, **DeepSeek**, or any OpenAI-compatible API).
 
 Instead of silent battles, your soldiers, officers, leaders, and enemies react in real time—or via an instant pre-generated global dialogue pool—to strikes, weapon effectiveness, terrain advantages, critical wounds, level-ups, and death, complete with unique AI-generated personalities that evolve as your troops survive and advance in rank.
