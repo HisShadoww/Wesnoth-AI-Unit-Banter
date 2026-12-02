@@ -371,6 +371,8 @@ def call_llm_raw(system_prompt: str, user_prompt: str, max_tokens: int = 180, te
         payload["reasoning_effort"] = "none"
 
     headers = {"Content-Type": "application/json"}
+    if "4315" in url_lower or "player2" in url_lower:
+        headers["player2-game-key"] = "01a236e7-dbdc-73b2-ba53-0ba03e942661"
     if config.get("api_key"):
         headers["Authorization"] = f"Bearer {config['api_key']}"
 
