@@ -302,7 +302,7 @@ def setup_config() -> dict:
                 "Scenario pre-generated cache",
                 "All pre-generated / cached battle lines in scenario_matrix.json will be wiped!"
             )
-print("=== AI Unit Banter Bridge v4.1.2 for Battle for Wesnoth ===")
+print("=== AI Unit Banter Bridge v4.1.3 for Battle for Wesnoth ===")
 print(f"Detected Wesnoth userdata path: {USER_DIR}")
 
 if not os.path.isdir(ADDON_DIR):
@@ -381,15 +381,20 @@ def call_llm_raw(system_prompt: str, user_prompt: str, max_tokens: int = 180, te
         method="POST"
     )
     try:
-        with urllib.request.urlopen(req, timeout=45) as resp:
+        with urllib.request.urlopen(req, timeout=20) as resp:
             data = json.loads(resp.read().decode("utf-8"))
-            choices = data.get("choices") or []
-            msg = next(iter(choices), {}).get("message", {})
-            text = (msg.get("content") or "").strip()
-            return re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL).strip()
+        content = data.get("choices", [{}])[0].get("message", {}).get("content", "")
+        return content.strip()
+    except urllib.error.HTTPError as e:
+        err_body = ""
+        try:
+            err_body = e.read().decode("utf-8", errors="replace")
+        except Exception:
+            pass
+        print(f"LLM API HTTP {e.code}: {e.reason} | Body: {err_body}")
+        return ""
     except Exception as e:
-        if not quiet:
-            print(f"LLM API error: {e}")
+        print(f"LLM API error: {e}")
         return ""
 
 
@@ -409,9 +414,10 @@ def generate_vip_persona(name: str, unit_type: str, race: str, gender: str, rank
         seed_hint = f" Core archetype direction (adapt to level {lvl}): {random.choice(VIP_TRAIT_SEEDS)}."
 
     sys_p = (
-        "Do not output chain-of-thought. Write a very short, original roleplay profile (strictly 1 sentence, under 22 words) "
+        "CRITICAL: Output ONLY the final 1-sentence character profile directly. Do NOT think aloud, plan, or use reasoning blocks. "
+        "Write a very short, original roleplay profile (strictly 1 sentence, under 22 words) "
         "for a Battle for Wesnoth unit based on its race, class, name, and experience level (level 0-1 = rookie/apprentice, level 2 = seasoned fighter, level 3+ = elite veteran): "
-        "if sapient (including mounted riders like Wolf Riders or Knights—always describe the sapient rider, NEVER the mount!), describe a vivid, grounded personality, temperament, and speaking style fitting their rank and class for a combatant in a brutal medieval war (avoid overly pacifist or polite saintly traits unless the class is a healer; do NOT mention specific weapons, since actual gear varies); "
+        "if sapient (including mounted riders like Wolf Riders or Knights—always describe the sapient rider, NEVER the mount!), describe a vivid, grounded personality, temperament, and speaking style fitting their rank and class in a tactical medieval fantasy game (avoid overly pacifist traits unless the class is a healer; do NOT mention specific weapons, since actual gear varies); "
         f"if a non-sapient beast, insect, monster, or mindless undead, describe ONLY its primal instincts and animal sounds (no human traits).{style_hint}{avoid_hint}"
     )
     usr_p = (
@@ -419,7 +425,9 @@ def generate_vip_persona(name: str, unit_type: str, race: str, gender: str, rank
         f"Unit: {name} (rank: {rank}, level: {lvl}, class: {unit_type}, race: {race}, gender: {gender.upper()})."
         f"{seed_hint} Original 1-sentence profile:"
     )
-    bio = clean_line(call_llm_raw(sys_p, usr_p, max_tokens=95, temp=0.85))
+    raw_res = call_llm_raw(sys_p, usr_p, max_tokens=500,temp=0.95)
+    bio = clean_line(raw_res)
+
     return bio if bio else random.choice(VIP_TRAIT_SEEDS)
 
 
@@ -433,7 +441,8 @@ def evolve_persona_on_levelup(old_trait: str, name: str, old_type: str, new_type
         return old_trait
 
     sys_p = (
-        "Do not output chain-of-thought. Update a Battle for Wesnoth character's 1-sentence profile (under 22 words) "
+        "CRITICAL: Output ONLY the final 1-sentence updated profile directly. Do NOT think aloud, plan, or use reasoning blocks. "
+        "Update a Battle for Wesnoth character's 1-sentence profile (under 22 words) "
         "after they survived combat and advanced in rank (level 2 = seasoned fighter, level 3+ = elite veteran). "
         "STRICTLY PRESERVE their original core flaw, quirk, humor, or speech habit—do NOT turn nervous or quirky characters into generic 'confident stoic veterans'; "
         "instead, adapt their existing quirk to their new rank and class without inventing specific weapon names (if non-sapient beast/monster, reflect only greater ferocity and size)."
@@ -442,9 +451,8 @@ def evolve_persona_on_levelup(old_trait: str, name: str, old_type: str, new_type
         f"Character: {name} ({rank}, race: {race}, gender: {gender.upper()}), promoted from [{old_type}] to [{new_type}] (now level {new_lvl}). "
         f"Previous profile: {old_trait}. Evolved 1-sentence profile:"
     )
-    evolved = clean_line(call_llm_raw(sys_p, usr_p, max_tokens=95, temp=0.75))
+    evolved = clean_line(call_llm_raw(sys_p, usr_p, max_tokens=500, temp=0.75))
     return evolved if evolved else old_trait
-
 
 def get_or_create_persona(info: dict, skip_vip_llm: bool = False) -> tuple[str, str]:
     event = info.get("EVENT", "ATTACK")
@@ -1201,6 +1209,7 @@ def _build_realtime_reply_inner(info: dict) -> str:
     lang = config.get("language", "English")
     custom_style = f"5. ADDITIONAL STYLE / TONE REQUIREMENT: {config['custom_style_prompt']}.\n" if config.get("custom_style_prompt") else ""
 
+    tokens_limit = max(tokens_limit, 450)
     system_prompt = (
         f"Do not output reasoning or plans. Write ONLY the character's spoken line or creature action description in {lang}. "
         "You voice characters and narrate non-sapient creatures in the medieval fantasy tactics game Battle for Wesnoth.\n"
