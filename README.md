@@ -4,9 +4,9 @@
 ![Python](https://img.shields.io/badge/Python-3.8%2B-green)
 ![Dependencies](https://img.shields.io/badge/Dependencies-None-brightgreen)
 
-**Gameplay Video (v4.1):** [Watch Full Campaign Scenario Playthrough on YouTube](https://youtu.be/KPvMiFPTTeA?si=iSLjlDXSA5kerbWz)
+**Gameplay Video (v4.1):** [Watch Full Campaign Scenario Playthrough on YouTube](https://youtu.be)
 
-Bring your *Battle for Wesnoth* (1.18+) campaigns and skirmishes to life with dynamic, context-aware unit dialogue powered by a local or cloud LLM (**LM Studio**, **Ollama**, **KoboldCpp**, **OpenRouter**, **DeepSeek**, or any OpenAI-compatible API).
+Bring your *Battle for Wesnoth* (1.18+) campaigns and skirmishes to life with dynamic, context-aware unit dialogue powered by a local or cloud LLM (**LM Studio**, **Ollama**, **Player2**, **KoboldCpp**, **OpenRouter**, **DeepSeek**, or any OpenAI-compatible API).
 
 Instead of silent battles, your soldiers, officers, leaders, and enemies react in real time—or via an instant pre-generated global dialogue pool—to strikes, weapon effectiveness, terrain advantages, critical wounds, level-ups, and death, complete with unique AI-generated personalities that evolve as your troops survive and advance in rank.
 
@@ -19,14 +19,16 @@ Instead of silent battles, your soldiers, officers, leaders, and enemies react i
 - **🗺️ Deep Tactical Awareness:** Units evaluate both their own tile and their target's tile (e.g., attacking from a castle into hills or swamps), weapon resistances/vulnerabilities, time of day, severe wounds, grammatical gender, and creature types (including custom add-on units).
 - **👑 Smart Leader Retorts:** Bosses and faction leaders deliver varied replies when first engaged, challenged by Heroes, or pushed past HP thresholds (65% and 30%) without spamming on every minor hit.
 - **💀 Death & Level-Up Speeches:** Units utter dying breaths (`last breath`) when slain and triumphant remarks upon advancing (`post advance`).
-- **🔌 Zero-Dependency Bridge:** Built purely on Python's standard library (`urllib`)—no `pip install` required on Windows, Linux, or macOS. Supports any local or cloud OpenAI-compatible endpoint.
+- **🔌 Zero-Dependency Bridge:** Built purely on Python's standard library (`urllib`)—no `pip install` required on Windows, Linux, or macOS. Supports any local or cloud OpenAI-compatible endpoint, including the **Player2** desktop app.
 
 ## 🆕 What's New in v4.1 — Unchained Minds
 
 - **Freeform AI-Generated Unit Personalities (`AI-Gen` Default):** Removed rigid preset constraints for capable models—every named soldier, hero, and enemy leader now receives a unique, non-repetitive personality tailored to their class, race, and experience level, with automatic roster cleanup when regular soldiers fall in battle. (Classic 12 preset archetypes remain selectable in Menu `[1]` via `Presets` mode for smaller local models.)
-- **Character Evolution on Level-Up:** Surviving veterans who advance to higher tiers (`post advance`) dynamically evolve their persistent biography to reflect their new rank and gear while keeping their signature humor, flaws, or speech habits.
+- **Campaign Veteran Persistence & Per-Unit Memory (v4.1.2):** Surviving regular soldiers (`REGULAR`) now retain their AI-generated personalities across campaign scenarios instead of regenerating on every map, and each unit tracks their own recent combat lines to prevent repetitive phrasing.
+- **Player2 & Cloud Reasoning Model Support (v4.1.3):** Verified compatibility with the **Player2** desktop app (`http://127.0.0.1:4315/v1/chat/completions`) for playing with cloud models without a local GPU, along with higher token ceilings (`450–500`) so reasoning models never cut off mid-sentence or return empty profiles.
+- **Character Evolution on Level-Up:** Surviving veterans who advance to higher tiers (`post advance`) dynamically evolve their persistent biography to reflect their new rank and class while keeping their signature humor, flaws, or speech habits.
 - **Right-Click `View AI Persona` Menu Item:** Inspect any named ally, hero, or enemy boss mid-battle via the right-click context menu.
-- **Biological Realism & Natural Boss Duels:** Feral creatures and mindless zombies now stick strictly to primal instincts and creature vocalizations across all events (including level-ups), while sentient undead keep their eerie threats; boss duels in `AI-Gen` mode now react organically from the leader's own personality instead of forced templates.
+- **Biological Realism & Natural Boss Duels:** Feral creatures and mindless zombies stick strictly to primal instincts and creature vocalizations across all events (including level-ups), while sentient undead keep their eerie threats; boss duels in `AI-Gen` mode react organically from the leader's own personality.
 
 ## 🚀 Installation & Quick Start
 
@@ -41,7 +43,10 @@ Instead of silent battles, your soldiers, officers, leaders, and enemies react i
 3. Launch *Battle for Wesnoth* and press **F5** in the Main Menu to reload the add-on cache.
 
 ### 2. Start Your LLM Server
-Open **LM Studio**, **Ollama**, or another local inference server, load a model, and start the OpenAI-compatible server (default: `http://localhost:1234/v1/chat/completions`). Alternatively, prepare your cloud API URL and key.
+Open **LM Studio**, **Ollama**, or the **Player2** desktop app (for playing with cloud models without a local GPU) and start the OpenAI-compatible server:
+- **LM Studio default:** `http://localhost:1234/v1/chat/completions`
+- **Player2 local app:** `http://127.0.0.1:4315/v1/chat/completions` (select your preferred model directly inside the Player2 app)
+- Alternatively, prepare your cloud OpenAI-compatible API URL, model name, and API key.
 
 ### 3. Run the Bridge
 - **Windows (Standalone):** Double-click `wesnoth_bridge.exe`.
