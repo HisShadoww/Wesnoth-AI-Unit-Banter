@@ -57,6 +57,7 @@ DEFAULT_CONFIG = {
     "api_key": "",
     "max_tokens": 500,
     "generation_mode": "realtime",  # realtime | dynamic_pool | static_pack
+    "context_level": "full",  # lite | balanced | full
     "pool_detail": "fast",  # fast | balanced | full
     "language": "English",
     "regular_chance": 45,
@@ -76,8 +77,9 @@ MODE_LABELS = {
 }
 
 
-recent_lines = deque(maxlen=4)
+recent_lines = deque(maxlen=0)
 unit_recent_lines = {}
+last_strike_line = {}
 hero_spoken_epic = set()
 leader_state = {}
 stats = {"spoken": 0, "skipped": 0, "cached": 0}
@@ -218,6 +220,22 @@ def ask_pool_detail(current_detail: str) -> str:
             return mapping[raw]
         print("Please enter 1, 2, or 3.")
 
+def ask_context_level(current_level: str) -> str:
+    print("\nSelect Prompt Context Level (Token / Battery Usage):")
+    print("  [1] Lite     (~120-150 tok — compact prompts, max battery/token saver + boss retorts)")
+    print("  [2] Balanced (~320-360 tok — full dossiers & wounds, skips resistance/tile math)")
+    print("  [3] Full     (~480-550 tok — maximum tactical detail, resistances & lore)")
+    mapping = {"1": "lite", "2": "balanced", "3": "full"}
+    cur_num = {"lite": "1", "balanced": "2", "full": "3"}.get(current_level, "3")
+    while True:
+        raw = input(f"Choice [1/2/3, Enter = {cur_num}]: ").strip()
+        if raw == "":
+            return current_level
+        if raw in mapping:
+            return mapping[raw]
+        print("Please enter 1, 2, or 3.")
+
+
 
 def clear_file_interactive(filepath: str, label: str, extra_warn: str):
     print()
@@ -259,7 +277,8 @@ def setup_config() -> dict:
         print(f"  [1] Language & Style       ({cfg['language']} | Style: {style_txt} | Persona: {arch_txt})")
         print(f"  [2] Talk Chances & Pacing  (Reg: {cfg['regular_chance']}% | Hero: {cfg['hero_chance']}% | Death: {cfg['regular_death_chance']}% | Epic: {'Once' if cfg['hero_epic_once'] else 'All'})")
         print(f"  [3] Combat Triggers        (Boss Retorts: {'Yes' if cfg['leader_defend_reply'] else 'No'} | Level-Up: {'Yes' if cfg['level_up_reply'] else 'No'} | Debug: {'Yes' if cfg['debug_mode'] else 'No'})")
-        print(f"  [4] LLM & Generation Mode  (Mode: {mode_short} | Model: {model_txt} | MaxTok: {cfg.get('max_tokens', 500)} | Key: {mask_key(cfg['api_key'])})")
+        ctx_short = cfg.get("context_level", "full")
+        print(f"  [4] LLM & Generation Mode  (Mode: {mode_short} | Ctx: {ctx_short} | Model: {model_txt} | MaxTok: {cfg.get('max_tokens', 500)} | Key: {mask_key(cfg['api_key'])})")
         print("-" * 68)
         print(f"  [D] Reset defaults | [C] Clear personas ({p_cnt}) | [S] Clear scenario cache ({m_cnt} lines)")
         choice = input("Select [1-4], [D/C/S], or press [Enter] to Save & Start Bridge: ").strip().lower()
@@ -287,6 +306,7 @@ def setup_config() -> dict:
             cfg["generation_mode"] = ask_mode(cfg["generation_mode"])
             if cfg["generation_mode"] == "smart_pool":
                 cfg["pool_detail"] = ask_pool_detail(cfg.get("pool_detail", "fast"))
+            cfg["context_level"] = ask_context_level(cfg.get("context_level", "full"))
             cfg["llm_url"] = ask_str("LLM API URL (local or cloud OpenAI-compatible)", cfg["llm_url"])
             cfg["model"] = ask_str("Model name (optional for LM Studio, required for cloud APIs)", cfg["model"])
             cfg["api_key"] = ask_str("API Key (leave empty for local LM Studio / Ollama)", cfg["api_key"], display_override=mask_key(cfg["api_key"]))
@@ -308,7 +328,7 @@ def setup_config() -> dict:
                 "Scenario pre-generated cache",
                 "All pre-generated / cached battle lines in scenario_matrix.json will be wiped!"
             )
-print("=== AI Unit Banter Bridge v4.1.4 for Battle for Wesnoth ===")
+print("=== AI Unit Banter Bridge v4.2.0 for Battle for Wesnoth ===")
 print(f"Detected Wesnoth userdata path: {USER_DIR}")
 
 if not os.path.isdir(ADDON_DIR):
@@ -357,7 +377,7 @@ write_wml_reply("0", "")
 
 
 def clean_line(text: str) -> str:
-    return text.replace('"', "'").replace("\n", " ").strip()
+    return text.replace('"', "'").replace("*", "").replace("\n", " ").strip()
 
 
 def call_llm_raw(system_prompt: str, user_prompt: str, max_tokens: int = 180, temp: float = 0.85, quiet: bool = False) -> str:
@@ -410,44 +430,54 @@ def call_llm_raw(system_prompt: str, user_prompt: str, max_tokens: int = 180, te
 def generate_vip_persona(name: str, unit_type: str, race: str, gender: str, rank: str, lvl: str, scen_id: str, scen_name: str, traits: str = "") -> str:
     lang = config.get("language", "English")
     style_hint = f" Style / tone requirement: {config['custom_style_prompt']}." if config.get("custom_style_prompt") else ""
-    existing_profiles = [
-        v.get("persona", "")
-        for v in personas.values()
-        if isinstance(v, dict) and v.get("persona")
-    ]
-    avoid_hint = ""
-    if existing_profiles:
-        avoid_hint = f" Make this character's personality distinctly different from these recent units: {' | '.join(existing_profiles[-6:])}."
+    ctx_level = config.get("context_level", "full")
+    clean_traits = [t.strip().lower() for t in traits.split(",") if t.strip().lower() in ALLOWED_TRAITS]
+    debug_log(f"Traits for {name}: {clean_traits}")
 
     seed_hint = ""
     if config.get("use_archetypes", False):
-        seed_hint = f" Core archetype direction (adapt to level {lvl}): {random.choice(VIP_TRAIT_SEEDS)}."
+        seed_hint = f" Core direction: {random.choice(VIP_TRAIT_SEEDS)}."
 
-    clean_traits = [t.strip().lower() for t in traits.split(",") if t.strip().lower() in ALLOWED_TRAITS]
-    debug_log(f"Traits for {name}: {clean_traits}")
-    lvl_trait_rule = (
-        "Since this unit is a green rookie (level 0-1), show these traits in a raw, youthful, unpolished way—NEVER make them sound like a seasoned veteran!"
-        if str(lvl) in ("0", "1") else
-        "Reflect how experience has honed these traits."
-    )
-    traits_hint = (
-        f" Inherent traits: {', '.join(clean_traits)} (subtly weave into their temperament or build without listing stat names. {lvl_trait_rule})"
-        if clean_traits else ""
-    )
+    if ctx_level == "lite":
+        traits_short = f" Traits: {', '.join(clean_traits)}." if clean_traits else ""
+        sys_p = (
+            f"Output ONLY 1 short roleplay sentence in {lang} (under 18 words, no reasoning) for a Battle for Wesnoth unit "
+            f"(if mounted, describe ONLY the rider; if non-sapient beast/zombie, describe ONLY primal instincts).{style_hint}"
+        )
+        usr_p = f"{name} ({rank}, lvl {lvl}, {unit_type}, {race}, {gender.upper()}).{traits_short}{seed_hint} Profile:"
+    else:
+        existing_profiles = [
+            v.get("persona", "")
+            for v in personas.values()
+            if isinstance(v, dict) and v.get("persona")
+        ]
+        avoid_hint = ""
+        if existing_profiles:
+            avoid_hint = f" Make this character's personality distinctly different from these recent units: {' | '.join(existing_profiles[-6:])}."
 
+        lvl_trait_rule = (
+            "Show how these traits naturally shape their temperament, outlook, or demeanor at this early stage of their career."
+            if str(lvl) in ("0", "1") else
+            "Reflect how experience has honed these traits."
+        )
+        traits_hint = (
+            f" Inherent traits: {', '.join(clean_traits)} (subtly weave into their temperament or build without listing stat names. {lvl_trait_rule})"
+            if clean_traits else ""
+        )
 
-    sys_p = (
-        "CRITICAL: Output ONLY the final 1-sentence character profile directly. Do NOT think aloud, plan, or use reasoning blocks. "
-        f"Write a very short, original roleplay profile in {lang} (strictly 1 sentence, under 22 words) "
-        "for a Battle for Wesnoth unit based on its race, class, name, traits, and experience level (level 0-1 = rookie/apprentice, level 2 = seasoned fighter, level 3+ = elite veteran): "
-        "if sapient (including mounted riders like Wolf Riders or Knights—always describe the sapient rider, NEVER the mount!), describe a vivid, grounded personality, temperament, and speaking style fitting their rank and class in a tactical medieval fantasy game (avoid overly pacifist traits unless the class is a healer; do NOT mention specific weapons, since actual gear varies); "
-        f"if a non-sapient beast, insect, monster, or mindless undead, describe ONLY its primal instincts and animal sounds (no human traits).{style_hint}{avoid_hint}"
-    )
-    usr_p = (
-        f"Scenario: {scen_name} ({scen_id}). "
-        f"Unit: {name} (rank: {rank}, level: {lvl}, class: {unit_type}, race: {race}, gender: {gender.upper()})."
-        f"{traits_hint}{seed_hint} Original 1-sentence profile:"
-    )
+        sys_p = (
+            "CRITICAL: Output ONLY the final 1-sentence character profile directly. Do NOT think aloud, plan, or use reasoning blocks. "
+            f"Write a very short, original roleplay profile in {lang} (strictly 1 sentence, under 22 words) "
+            "for a Battle for Wesnoth unit based on its race, class, name, traits, and experience level (level 0-1 = rookie/apprentice, level 2 = seasoned fighter, level 3+ = elite veteran): "
+            "if sapient (including mounted riders like Wolf Riders or Knights—always describe the sapient rider, NEVER the mount!), describe a vivid, grounded personality, temperament, and speaking style fitting their rank and class in a tactical medieval fantasy game (avoid overly pacifist traits unless the class is a healer; do NOT mention specific weapons, since actual gear varies); "
+            f"if a non-sapient beast, insect, monster, or mindless undead, describe ONLY its primal instincts and animal sounds (no human traits).{style_hint}{avoid_hint}"
+        )
+        usr_p = (
+            f"Scenario: {scen_name} ({scen_id}). "
+            f"Unit: {name} (rank: {rank}, level: {lvl}, class: {unit_type}, race: {race}, gender: {gender.upper()})."
+            f"{traits_hint}{seed_hint} Original 1-sentence profile:"
+        )
+
     raw_res = call_llm_raw(sys_p, usr_p, max_tokens=config.get("max_tokens", 500), temp=0.95)
     bio = clean_line(raw_res)
 
@@ -467,10 +497,9 @@ def evolve_persona_on_levelup(old_trait: str, name: str, old_type: str, new_type
     lang = config.get("language", "English")
     sys_p = (
         "CRITICAL: Output ONLY the final 1-sentence updated profile directly. Do NOT think aloud, plan, or use reasoning blocks. "
-        f"Update a Battle for Wesnoth character's 1-sentence profile in {lang} (under 22 words) "
-        "after they survived combat and advanced in rank (level 2 = seasoned fighter, level 3+ = elite veteran). "
-        "STRICTLY PRESERVE their original core flaw, quirk, humor, or speech habit—do NOT turn nervous or quirky characters into generic 'confident stoic veterans'; "
-        "instead, adapt their existing quirk to their new rank and class without inventing specific weapon names (if non-sapient beast/monster, reflect only greater ferocity and size)."
+        f"Rewrite a Battle for Wesnoth character's 1-sentence profile in {lang} (under 22 words) "
+        "to reflect a noticeable evolution after surviving combat and advancing in rank (level 2 = seasoned fighter, level 3+ = elite veteran). "
+        "Keep a recognizable thread of their original personality quirk or speech habit, but visibly show how battle experience has sharpened their confidence, tactics, or authority in their new class (do NOT invent specific weapon names; if non-sapient beast/monster, reflect greater ferocity and size)."
     )
     usr_p = (
         f"Character: {name} ({rank}, race: {race}, gender: {gender.upper()}), promoted from [{old_type}] to [{new_type}] (now level {new_lvl}). "
@@ -660,18 +689,34 @@ def generate_mega_batch(batch_items: list[tuple[str, dict]], count: int = 3, avo
         specs.append(f'- Key "{key}": voice {who}, {p_txt}write {count} rich, distinct {task}.{av_str}')
 
 
-    sys_p = (
-        f"Output ONLY a valid JSON object mapping each requested Key to an array of {count} distinct strings in {lang}. "
-        "No markdown fences, no commentary.\n"
-        f"You voice characters in the medieval fantasy tactics game Battle for Wesnoth.{style}\n"
-        "RULES:\n"
-        "1. Speak strictly in first person, matching each speaker's grammatical gender.\n"
-        "2. BIOLOGICAL REALISM: Civilized beings speak cleanly in first person without animal growls. "
-        "Feral beasts, giant insects/arachnids/cephalopods (scorpions, spiders, bats, tentacles, sea monsters), and mindless zombies (Walking Corpse, Soulless) CANNOT speak human words—instead, write a vivid, atmospheric 1-sentence stage direction describing their physical movement, predatory instinct, or creature sound (e.g., tentacles lashing from the dark water, chitinous mandibles clicking, a wet rattling gasp). "
-        "Sentient undead (Skeletons, Ghosts, Ghouls, Liches) MAY utter grim, chilling 5-10 word threats or death rattles in first person.\n"
-        "3. Make lines vivid, theatrical, and full of personality—never generic or dry. When a terrain is given, weave it naturally into 1-2 lines without forcing it into every single line.\n"
-        f"4. Inflect all terrain and weapon names naturally according to {lang} grammar (no raw uninflected nouns), no quotation marks inside strings, no asterisks, no game stats."
-    )
+    ctx_level = config.get("context_level", "full")
+    if ctx_level == "lite":
+        sys_p = (
+            f"Output ONLY a valid JSON object mapping each Key to an array of {count} short strings in {lang} (no markdown, no quotes inside strings, no asterisks).{style}\n"
+            "Rules: Sapient beings speak in first person matching their gender. Non-sapient beasts, insects, or mindless zombies CANNOT speak—write a 1-sentence third-person stage direction of their action/sound."
+        )
+    elif ctx_level == "balanced":
+        sys_p = (
+            f"Output ONLY a valid JSON object mapping each Key to an array of {count} distinct strings in {lang} (no markdown, no quotes inside strings, no asterisks).\n"
+            f"You voice characters in Battle for Wesnoth.{style}\n"
+            "Rules: 1) Sapient beings speak in first person matching grammatical gender. "
+            "2) Feral beasts, giant insects/monsters, and mindless zombies (Walking Corpse, Soulless) CANNOT speak—write a 1-sentence stage direction of their movement/sound; sentient undead may utter grim threats. "
+            "3) Weave terrain naturally when given."
+        )
+    else:
+        sys_p = (
+            f"Output ONLY a valid JSON object mapping each requested Key to an array of {count} distinct strings in {lang}. "
+            "No markdown fences, no commentary.\n"
+            f"You voice characters in the medieval fantasy tactics game Battle for Wesnoth.{style}\n"
+            "RULES:\n"
+            "1. Speak strictly in first person, matching each speaker's grammatical gender.\n"
+            "2. BIOLOGICAL REALISM: Civilized beings speak cleanly in first person without animal growls. "
+            "Feral beasts, giant insects/arachnids/cephalopods (scorpions, spiders, bats, tentacles, sea monsters), and mindless zombies (Walking Corpse, Soulless) CANNOT speak human words—instead, write a vivid, atmospheric 1-sentence stage direction describing their physical movement, predatory instinct, or creature sound (e.g., tentacles lashing from the dark water, chitinous mandibles clicking, a wet rattling gasp). "
+            "Sentient undead (Skeletons, Ghosts, Ghouls, Liches) MAY utter grim, chilling 5-10 word threats or death rattles in first person.\n"
+            "3. Make lines vivid, theatrical, and full of personality—never generic or dry. When a terrain is given, weave it naturally into 1-2 lines without forcing it into every single line.\n"
+            f"4. Inflect all terrain and weapon names naturally according to {lang} grammar (no raw uninflected nouns), no quotation marks inside strings, no asterisks, no game stats."
+        )
+
     usr_p = (
         f"Context: Battle for Wesnoth tactical combat. Generate {count} expressive, unique lines per Key in {lang}:\n"
         + "\n".join(specs)
@@ -1157,9 +1202,10 @@ def _build_realtime_reply_inner(info: dict) -> str:
     skip_vip = (event == "DEATH" and sp_rank in ("HERO", "LEADER"))
     db_key, persona = get_or_create_persona(info, skip_vip_llm=skip_vip)
 
+    ctx_level = config.get("context_level", "full")
     hero_scen_key = f"{scen_id}::{sp_id}"
-    wound_note = "" if event in ("DEATH", "LEVEL_UP") else get_wound_note(sp_hp)
-    tactical_note = get_tactical_flavor(info, event)
+    wound_note = "" if (event in ("DEATH", "LEVEL_UP") or ctx_level == "lite") else get_wound_note(sp_hp)
+    tactical_note = get_tactical_flavor(info, event) if ctx_level == "full" else ""
 
     if event == "LEVEL_UP":
         if sp_rank in ("LEADER", "HERO"):
@@ -1200,62 +1246,108 @@ def _build_realtime_reply_inner(info: dict) -> str:
             style_rule = f"ATTACKER on [{sp_terrain}] striking {tg_name} ({tg_type}) with [{weapon}]. Deliver ONE lively, expressive battle cry (10-16 words) fitting your weapon and personality (or a 1-sentence creature action if non-sapient)."
             tokens_limit = 90
 
-
-
-
     lang = config.get("language", "English")
-    custom_style = f"\n5. Tone/style requirement: {config['custom_style_prompt']}." if config.get("custom_style_prompt") else ""
-
+    custom_style = f" Style: {config['custom_style_prompt']}." if config.get("custom_style_prompt") else ""
     tokens_limit = max(tokens_limit, config.get("max_tokens", 500))
-    system_prompt = (
-        f"Output ONLY the character's spoken line or creature stage direction in {lang}—no reasoning, quotes, asterisks, modern anachronisms, or game percentages.\n"
-        f"Rules for Battle for Wesnoth tactical combat:\n"
-        f"1. Sapient beings and sentient undead speak strictly in first person as 'SPEAKER' (without addressing yourself by your own name), matching YOUR gender ({sp_gender.upper()}) and addressing the opponent's gender ({tg_gender.upper()}).\n"
-        "2. Feral beasts, giant insects/arachnids/tentacles, and mindless zombies (Walking Corpse, Soulless) CANNOT speak human words—write a vivid 1-sentence third-person stage direction of their movement or creature sound. Sentient undead (Skeletons, Ghosts, Ghouls, Liches) may utter chilling threats.\n"
-        f"3. {style_rule}\n"
-        f"4. Use natural {lang} grammar, never mix up your terrain with the enemy's terrain, and avoid repeating 'Recent lines'.{custom_style}"
-    )
 
+    clash_context = ""
+    if event == "DEFEND_LEADER":
+        prev_blow = last_strike_line.pop(f"{tg_name}->{sp_name}", "")
+        if prev_blow:
+            clash_context = f"\n{tg_name} just shouted while striking you: \"{prev_blow}\" (Respond directly to their words or attack, NEVER copy them!)"
 
-    history_block = "\nRecent lines in this battle (STRICTLY AVOID REPEATING): " + " | ".join(recent_lines) if recent_lines else ""
-
-    if event == "LEVEL_UP":
-        opponent_block = "OPPONENT: None (self advancement)"
-    elif event == "DEATH":
-        opponent_block = (
-            f"YOUR KILLER: {tg_name} (rank: {tg_rank}, class: {tg_type}, race: {tg_race}, STRICT GENDER: {tg_gender.upper()}, "
-            f"standing on: {tg_terrain}, HP: {tg_hp}) who just slew you with [{weapon}]"
+    if ctx_level == "lite":
+        timing_short = " Strike is BEFORE impact—never narrate hit/damage." if event == "ATTACK" else ""
+        system_prompt = (
+            f"Output ONLY 1 Battle for Wesnoth combat line in {lang} (no reasoning/asterisks; if mixing narration and dialogue, put spoken words in '...'). "
+            f"Non-sapient beasts/monsters/zombies: 1-sentence third-person action of SPEAKER only. "
+            f"Sapient: first-person speech as SPEAKER ({sp_gender.upper()}) vs {tg_gender.upper()}.{timing_short}{custom_style}"
         )
-    elif event == "DEFEND_LEADER":
-        opponent_block = (
-            f"INCOMING ATTACKER: {tg_name} (rank: {tg_rank}, class: {tg_type}, race: {tg_race}, STRICT GENDER: {tg_gender.upper()}, "
-            f"standing on: {tg_terrain}, HP: {tg_hp}) attacking you with [{weapon}]"
+        p_short = f" | Persona: {persona}" if persona else ""
+        target_short = "" if event == "LEVEL_UP" else f" -> Target: {tg_name} ({tg_type}, {tg_gender.upper()})"
+        user_prompt = (
+            f"Event: {event} | SPEAKER: {sp_name} ({sp_rank}, {sp_type}, {sp_race}, {sp_gender.upper()}, tile: {sp_terrain}, weapon: [{weapon}]){p_short}{target_short}{clash_context}\n"
+            f"Task: {style_rule}\nLine in {lang}:"
+        )
+    elif ctx_level == "balanced":
+        timing_bal = " Strike is BEFORE impact—describe only the wind-up or battle cry, NEVER landing a hit or damage." if event == "ATTACK" else ""
+        system_prompt = (
+            f"Output ONLY 1 Battle for Wesnoth line in {lang} (no reasoning/asterisks; put spoken words in '...' if mixed with narration).\n"
+            f"1. Sapient beings speak strictly in first person as SPEAKER ({sp_gender.upper()}) addressing {tg_gender.upper()}, never narrating target's actions.\n"
+            "2. Non-sapient beasts, monsters, or mindless zombies: 1-sentence third-person stage direction of SPEAKER only.\n"
+            f"3. {style_rule}{timing_bal}\n"
+            f"4. Use natural {lang} grammar, keep terrains distinct, and avoid repeating your previous lines.{custom_style}"
+        )
+        if event == "LEVEL_UP":
+            opponent_block = "OPPONENT: None (advancement)"
+        elif event == "DEATH":
+            opponent_block = f"KILLER: {tg_name} ({tg_rank}, {tg_type}, {tg_race}, {tg_gender.upper()}, tile: {tg_terrain}) with [{weapon}]"
+        elif event == "DEFEND_LEADER":
+            opponent_block = f"ATTACKER: {tg_name} ({tg_rank}, {tg_type}, {tg_race}, {tg_gender.upper()}, tile: {tg_terrain}) with [{weapon}]"
+        else:
+            opponent_block = f"TARGET: {tg_name} ({tg_rank}, {tg_type}, {tg_race}, {tg_gender.upper()}, tile: {tg_terrain}) | Weapon: [{weapon}]"
+
+        my_prev = unit_recent_lines.get(db_key, []) if db_key else []
+        self_history_block = "\nPrevious lines (avoid repeating): " + " | ".join(my_prev) if my_prev else ""
+
+        user_prompt = (
+            f"Battle: '{scen_name}', turn {turn}, {tod} | {event}\n"
+            f"SPEAKER: {sp_name} ({sp_rank}, lvl {sp_lvl}, {sp_type}, {sp_race}, {sp_gender.upper()}, tile: {sp_terrain}, HP: {sp_hp}){wound_note}\n"
+            f"{f'PERSONALITY: {persona}' + chr(10) if persona else ''}"
+            f"{opponent_block}"
+            f"{clash_context}"
+            f"{self_history_block}\n"
+            f"Line in {lang}:"
         )
     else:
-        opponent_block = (
-            f"DEFENDING TARGET: {tg_name} (rank: {tg_rank}, class: {tg_type}, race: {tg_race}, STRICT GENDER: {tg_gender.upper()}, "
-            f"standing on: {tg_terrain}, HP: {tg_hp}) | Your attacking weapon: [{weapon}]"
+        timing_rule = " The strike is ONLY beginning—dice have NOT been rolled yet. Describe ONLY the wind-up, charge, aim, or battle cry BEFORE impact; NEVER describe landing a hit, dealing damage, wounding, or the target's reaction." if event == "ATTACK" else ""
+        system_prompt = (
+            f"Output ONLY the character's spoken line or creature stage direction in {lang}—no reasoning, asterisks, modern anachronisms, or game percentages.\n"
+            f"Rules for Battle for Wesnoth tactical combat:\n"
+            f"1. Sapient beings and sentient undead speak strictly in first person as 'SPEAKER' (without addressing yourself by your own name), matching YOUR gender ({sp_gender.upper()}) and addressing the opponent's gender ({tg_gender.upper()}). If you include any action narration alongside spoken dialogue, enclose the spoken words in single quotes ('...') so speech stands out clearly.\n"
+            "2. Check ONLY SPEAKER's species/nature: if SPEAKER is a non-sapient beast, monster, or mindless undead, write a 1-sentence third-person stage direction of SPEAKER's action; otherwise, speak strictly in first person as SPEAKER (never narrate the target's actions).\n"
+            f"3. {style_rule}{timing_rule}\n"
+            f"4. Use natural {lang} grammar, never mix up your terrain with the enemy's terrain, and avoid repeating your own previous lines.{custom_style}"
         )
-    my_prev = unit_recent_lines.get(db_key, []) if db_key else []
-    self_history_block = "\nYour own previous lines in this battle (DO NOT repeat or reuse the same phrasing): " + " | ".join(my_prev) if my_prev else ""
-    history_block = "\nRecent lines in this battle (STRICTLY AVOID REPEATING): " + " | ".join(recent_lines) if recent_lines else ""
 
-    user_prompt = (
-        f"Scenario: '{scen_name}', turn {turn}, {tod} | Event: {event}\n"
-        f"SPEAKER: {sp_name} ({sp_rank}, lvl {sp_lvl}, {sp_type}, {sp_race}, STRICT GENDER: {sp_gender.upper()}, "
-        f"your tile terrain: {sp_terrain}, HP: {sp_hp}){wound_note}{tactical_note}\n"
-        f"{f'YOUR PERSONALITY: {persona}' + chr(10) if persona else ''}"
-        f"{opponent_block}"
-        f"{history_block}"
-        f"{self_history_block}\n"
-        f"Line in {lang} (spoken dialogue, or third-person stage direction if non-sapient):"
-    )
+        if event == "LEVEL_UP":
+            opponent_block = "OPPONENT: None (self advancement)"
+        elif event == "DEATH":
+            opponent_block = (
+                f"KILLER: {tg_name} (rank: {tg_rank}, class: {tg_type}, race: {tg_race}, STRICT GENDER: {tg_gender.upper()}, "
+                f"standing on: {tg_terrain}, HP: {tg_hp}) who just slew SPEAKER with [{weapon}]"
+            )
+        elif event == "DEFEND_LEADER":
+            opponent_block = (
+                f"INCOMING ATTACKER: {tg_name} (rank: {tg_rank}, class: {tg_type}, race: {tg_race}, STRICT GENDER: {tg_gender.upper()}, "
+                f"standing on: {tg_terrain}, HP: {tg_hp}) striking SPEAKER with [{weapon}]"
+            )
+        else:
+            opponent_block = (
+                f"TARGET ENEMY: {tg_name} (rank: {tg_rank}, class: {tg_type}, race: {tg_race}, STRICT GENDER: {tg_gender.upper()}, "
+                f"standing on: {tg_terrain}, HP: {tg_hp}) | SPEAKER's weapon: [{weapon}]"
+            )
+
+        my_prev = unit_recent_lines.get(db_key, []) if db_key else []
+        self_history_block = "\nYour own previous lines in this battle (DO NOT repeat or reuse the same phrasing): " + " | ".join(my_prev) if my_prev else ""
+
+        user_prompt = (
+            f"Scenario: '{scen_name}', turn {turn}, {tod} | Event: {event}\n"
+            f"SPEAKER: {sp_name} ({sp_rank}, lvl {sp_lvl}, {sp_type}, {sp_race}, STRICT GENDER: {sp_gender.upper()}, "
+            f"your tile terrain: {sp_terrain}, HP: {sp_hp}){wound_note}{tactical_note}\n"
+            f"{f'YOUR PERSONALITY: {persona}' + chr(10) if persona else ''}"
+            f"{opponent_block}"
+            f"{clash_context}"
+            f"{self_history_block}\n"
+            f"Line in {lang} (spoken dialogue, or third-person stage direction if non-sapient):"
+        )
 
     reply = clean_line(call_llm_raw(system_prompt, user_prompt, max_tokens=tokens_limit, temp=0.90))
     if reply:
-        recent_lines.append(reply)
         if db_key:
             unit_recent_lines.setdefault(db_key, deque(maxlen=2)).append(reply)
+        if event == "ATTACK":
+            last_strike_line[f"{sp_name}->{tg_name}"] = reply
     return reply
 
 print(f"\nConfiguration active [{MODE_LABELS.get(config['generation_mode'])}]! Waiting for Wesnoth...\n")
