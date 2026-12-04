@@ -57,7 +57,9 @@ DEFAULT_CONFIG = {
     "api_key": "",
     "max_tokens": 500,
     "generation_mode": "realtime",  # realtime | dynamic_pool | static_pack
-    "context_level": "full",  # lite | balanced | full
+    "context_level": "full",  # lite | balanced | full | deep_rp
+    "display_mode": "dialog",  # dialog | floating | hybrid
+    "deep_rp_sentences": 5,
     "pool_detail": "fast",  # fast | balanced | full
     "language": "English",
     "regular_chance": 45,
@@ -69,6 +71,7 @@ DEFAULT_CONFIG = {
     "custom_style_prompt": "",
     "use_archetypes": False,
     "debug_mode": False,
+
 }
 
 MODE_LABELS = {
@@ -220,21 +223,39 @@ def ask_pool_detail(current_detail: str) -> str:
             return mapping[raw]
         print("Please enter 1, 2, or 3.")
 
+def ask_display_mode(current_disp: str) -> str:
+    print("\nSelect In-Game Display Style:")
+    print("  [1] Dialog Popup    (classic portrait dialogue window — pauses for reading)")
+    print("  [2] Floating + Chat (non-blocking text above unit's head + full line in chat log)")
+    print("  [3] Floating Only   (non-blocking text above unit's head without chat messages)")
+    print("  [4] Chat Only       (full line in chat log only — clean map, no popups)")
+    print("  [5] Hybrid          (floating + chat for regular soldiers; portrait popup for Leaders, Heroes, Deaths & Level-Ups)")
+    mapping = {"1": "dialog", "2": "floating_chat", "3": "floating", "4": "chat", "5": "hybrid"}
+    cur_num = {"dialog": "1", "floating_chat": "2", "floating": "3", "chat": "4", "hybrid": "5"}.get(current_disp, "1")
+    while True:
+        raw = input(f"Choice [1-5, Enter = {cur_num}]: ").strip()
+        if raw == "":
+            return current_disp
+        if raw in mapping:
+            return mapping[raw]
+        print("Please enter a number from 1 to 5.")
+
+
 def ask_context_level(current_level: str) -> str:
-    print("\nSelect Prompt Context Level (Token / Battery Usage):")
+    print("\nSelect Prompt Context Level (Token / Depth Usage):")
     print("  [1] Lite     (~120-150 tok — compact prompts, max battery/token saver + boss retorts)")
     print("  [2] Balanced (~320-360 tok — full dossiers & wounds, skips resistance/tile math)")
-    print("  [3] Full     (~480-550 tok — maximum tactical detail, resistances & lore)")
-    mapping = {"1": "lite", "2": "balanced", "3": "full"}
-    cur_num = {"lite": "1", "balanced": "2", "full": "3"}.get(current_level, "3")
+    print("  [3] Full     (~480-550 tok — maximum tactical detail, resistances & short lore)")
+    print("  [4] Deep-RP  (Full tactics + rich multi-sentence backstories & motives for every soldier)")
+    mapping = {"1": "lite", "2": "balanced", "3": "full", "4": "deep_rp"}
+    cur_num = {"lite": "1", "balanced": "2", "full": "3", "deep_rp": "4"}.get(current_level, "3")
     while True:
-        raw = input(f"Choice [1/2/3, Enter = {cur_num}]: ").strip()
+        raw = input(f"Choice [1/2/3/4, Enter = {cur_num}]: ").strip()
         if raw == "":
             return current_level
         if raw in mapping:
             return mapping[raw]
-        print("Please enter 1, 2, or 3.")
-
+        print("Please enter 1, 2, 3, or 4.")
 
 
 def clear_file_interactive(filepath: str, label: str, extra_warn: str):
@@ -276,8 +297,11 @@ def setup_config() -> dict:
         arch_txt = "Presets" if cfg.get("use_archetypes", False) else "AI-Gen"
         print(f"  [1] Language & Style       ({cfg['language']} | Style: {style_txt} | Persona: {arch_txt})")
         print(f"  [2] Talk Chances & Pacing  (Reg: {cfg['regular_chance']}% | Hero: {cfg['hero_chance']}% | Death: {cfg['regular_death_chance']}% | Epic: {'Once' if cfg['hero_epic_once'] else 'All'})")
-        print(f"  [3] Combat Triggers        (Boss Retorts: {'Yes' if cfg['leader_defend_reply'] else 'No'} | Level-Up: {'Yes' if cfg['level_up_reply'] else 'No'} | Debug: {'Yes' if cfg['debug_mode'] else 'No'})")
+        disp_short = cfg.get("display_mode", "dialog")
+        print(f"  [3] Combat Triggers & UI   (Display: {disp_short} | Boss Retorts: {'Yes' if cfg['leader_defend_reply'] else 'No'} | Level-Up: {'Yes' if cfg['level_up_reply'] else 'No'} | Debug: {'Yes' if cfg['debug_mode'] else 'No'})")
         ctx_short = cfg.get("context_level", "full")
+        if ctx_short == "deep_rp":
+            ctx_short = f"deep_rp ({cfg.get('deep_rp_sentences', 5)} sent.)"
         print(f"  [4] LLM & Generation Mode  (Mode: {mode_short} | Ctx: {ctx_short} | Model: {model_txt} | MaxTok: {cfg.get('max_tokens', 500)} | Key: {mask_key(cfg['api_key'])})")
         print("-" * 68)
         print(f"  [D] Reset defaults | [C] Clear personas ({p_cnt}) | [S] Clear scenario cache ({m_cnt} lines)")
@@ -298,6 +322,7 @@ def setup_config() -> dict:
             cfg["hero_epic_once"] = ask_bool("Limit long HERO speeches to 1st attack per scenario + vs Leaders?", cfg["hero_epic_once"])
             save_json(CONFIG_FILE, cfg)
         elif choice == "3":
+            cfg["display_mode"] = ask_display_mode(cfg.get("display_mode", "dialog"))
             cfg["leader_defend_reply"] = ask_bool("Should Leaders retort when attacked in defense?", cfg["leader_defend_reply"])
             cfg["level_up_reply"] = ask_bool("Generate triumph speech when a unit levels up?", cfg["level_up_reply"])
             cfg["debug_mode"] = ask_bool("Enable verbose Debug logs in console (pool progress & timings)?", cfg["debug_mode"])
@@ -307,6 +332,8 @@ def setup_config() -> dict:
             if cfg["generation_mode"] == "smart_pool":
                 cfg["pool_detail"] = ask_pool_detail(cfg.get("pool_detail", "fast"))
             cfg["context_level"] = ask_context_level(cfg.get("context_level", "full"))
+            if cfg["context_level"] == "deep_rp":
+                cfg["deep_rp_sentences"] = ask_int("Deep-RP backstory length in sentences (2+, default = 5)", cfg.get("deep_rp_sentences", 5), min_val=2, max_val=999)
             cfg["llm_url"] = ask_str("LLM API URL (local or cloud OpenAI-compatible)", cfg["llm_url"])
             cfg["model"] = ask_str("Model name (optional for LM Studio, required for cloud APIs)", cfg["model"])
             cfg["api_key"] = ask_str("API Key (leave empty for local LM Studio / Ollama)", cfg["api_key"], display_override=mask_key(cfg["api_key"]))
@@ -328,7 +355,8 @@ def setup_config() -> dict:
                 "Scenario pre-generated cache",
                 "All pre-generated / cached battle lines in scenario_matrix.json will be wiped!"
             )
-print("=== AI Unit Banter Bridge v4.2.0 for Battle for Wesnoth ===")
+
+print("=== AI Unit Banter Bridge v4.3.0 for Battle for Wesnoth ===")
 print(f"Detected Wesnoth userdata path: {USER_DIR}")
 
 if not os.path.isdir(ADDON_DIR):
@@ -351,7 +379,8 @@ matrix_db = load_json(MATRIX_FILE, {"pools": {}, "meta": {}})
 
 def write_wml_reply(req_id: str, text: str):
     mode = config.get("generation_mode", "realtime")
-    wml_out = f'[reply]\n\tid="{req_id}"\n\ttext="{text}"\n\tmode="{mode}"\n[/reply]\n'
+    disp = config.get("display_mode", "dialog")
+    wml_out = f'[reply]\n\tid="{req_id}"\n\ttext="{text}"\n\tmode="{mode}"\n\tdisplay="{disp}"\n[/reply]\n'
     for attempt in range(5):
         try:
             with open(TMP_FILE, "w", encoding="utf-8") as f:
@@ -362,7 +391,6 @@ def write_wml_reply(req_id: str, text: str):
             time.sleep(0.02)
     with open(REPLY_FILE, "w", encoding="utf-8") as f:
         f.write(wml_out)
-
 
 for old_file in (PERSIST_FILE, REPLY_FILE):
     if os.path.exists(old_file):
@@ -375,8 +403,14 @@ for old_file in (PERSIST_FILE, REPLY_FILE):
 write_wml_reply("0", "")
 
 
-
 def clean_line(text: str) -> str:
+    text = re.sub(r"\[(?:Note|OOC):.*?\]", "", text, flags=re.IGNORECASE | re.DOTALL)
+    if "---" in text:
+        parts = [p.strip() for p in text.split("---") if p.strip()]
+        for p in parts:
+            if not re.match(r"^(?:I'll provide|Here is|This follows|Note:)", p, flags=re.IGNORECASE):
+                text = p
+                break
     return text.replace('"', "'").replace("*", "").replace("\n", " ").strip()
 
 
@@ -409,7 +443,7 @@ def call_llm_raw(system_prompt: str, user_prompt: str, max_tokens: int = 180, te
         method="POST"
     )
     try:
-        with urllib.request.urlopen(req, timeout=45) as resp:
+        with urllib.request.urlopen(req, timeout=90) as resp:
             data = json.loads(resp.read().decode("utf-8"))
         debug_log(f"Usage: {data.get('usage')} | finish: {data.get('choices', [{}])[0].get('finish_reason')}")
         content = data.get("choices", [{}])[0].get("message", {}).get("content", "")
@@ -438,13 +472,50 @@ def generate_vip_persona(name: str, unit_type: str, race: str, gender: str, rank
     if config.get("use_archetypes", False):
         seed_hint = f" Core direction: {random.choice(VIP_TRAIT_SEEDS)}."
 
+    rider_note = ""
+    if any(w in unit_type.lower() for w in ("rider", "knight", "goblin pillager", "cavalry", "lancer", "dragoon", "horseman", "chocobone")):
+        rider_note = " (NOTE: this is a SAPIENT RIDER mounted on a beast—describe the sapient rider's personality, NEVER the mount!)"
+
     if ctx_level == "lite":
         traits_short = f" Traits: {', '.join(clean_traits)}." if clean_traits else ""
         sys_p = (
             f"Output ONLY 1 short roleplay sentence in {lang} (under 18 words, no reasoning) for a Battle for Wesnoth unit "
             f"(if mounted, describe ONLY the rider; if non-sapient beast/zombie, describe ONLY primal instincts).{style_hint}"
         )
-        usr_p = f"{name} ({rank}, lvl {lvl}, {unit_type}, {race}, {gender.upper()}).{traits_short}{seed_hint} Profile:"
+        usr_p = f"{name} ({rank}, lvl {lvl}, {unit_type}, {race}, {gender.upper()}){rider_note}.{traits_short}{seed_hint} Profile:"
+    elif ctx_level == "deep_rp":
+        s_cnt = config.get("deep_rp_sentences", 5)
+        existing_summaries = [
+            v.get("persona", "").split(".")[0].strip()
+            for v in list(personas.values())[-4:]
+            if isinstance(v, dict) and v.get("persona")
+        ]
+        avoid_hint = ""
+        if existing_summaries:
+            avoid_hint = f" Avoid repeating backgrounds or motifs already used by recent units: {' | '.join(existing_summaries)}."
+
+        lvl_trait_rule = (
+            "Reflect their youth or inexperience in how they view this war."
+            if str(lvl) in ("0", "1") else
+            "Show how surviving past campaigns has shaped their outlook."
+        )
+        traits_hint = (
+            f" Inherent traits: {', '.join(clean_traits)} (weave subtly into their physique, habits, or mindset without listing stat names. {lvl_trait_rule})"
+            if clean_traits else ""
+        )
+
+        sys_p = (
+            "CRITICAL: Output ONLY the final character backstory directly as plain paragraphs—NO titles, NO markdown headers (#), NO thinking aloud, NO reasoning blocks. "
+            f"Write a rich, immersive roleplay backstory (roughly {s_cnt} sentences) in {lang} for a Battle for Wesnoth unit, "
+            "focusing deeply on WHY they are here on this battlefield rather than just their current combat gear: "
+            "if sapient (including mounted riders like Wolf Riders or Knights—always describe the sapient rider, NEVER the mount!), freely invent their origins, life before the war, and the core personal reason or conviction driving them to fight—grounded naturally in their race, culture, and rank (do NOT mention specific weapons, since gear changes; you may also include any defining worldview, quirk, habit, or quiet simplicity that makes them feel like a real person); "
+            f"if a non-sapient beast, insect, monster, or mindless undead, write ONLY 1-2 sentences describing its primal instincts, hunting territory, and animal sounds (no human backstory).{style_hint}{avoid_hint}"
+        )
+        usr_p = (
+            f"Scenario: {scen_name} ({scen_id}). "
+            f"Unit: {name} (rank: {rank}, level: {lvl}, class: {unit_type}, race: {race}, gender: {gender.upper()}){rider_note}."
+            f"{traits_hint}{seed_hint} Deep backstory & personal motive:"
+        )
     else:
         existing_profiles = [
             v.get("persona", "")
@@ -474,15 +545,15 @@ def generate_vip_persona(name: str, unit_type: str, race: str, gender: str, rank
         )
         usr_p = (
             f"Scenario: {scen_name} ({scen_id}). "
-            f"Unit: {name} (rank: {rank}, level: {lvl}, class: {unit_type}, race: {race}, gender: {gender.upper()})."
+            f"Unit: {name} (rank: {rank}, level: {lvl}, class: {unit_type}, race: {race}, gender: {gender.upper()}){rider_note}."
             f"{traits_hint}{seed_hint} Original 1-sentence profile:"
         )
 
-    raw_res = call_llm_raw(sys_p, usr_p, max_tokens=config.get("max_tokens", 500), temp=0.95)
+    bio_tokens = max(config.get("max_tokens", 500), config.get("deep_rp_sentences", 5) * 45) if ctx_level == "deep_rp" else config.get("max_tokens", 500)
+    raw_res = call_llm_raw(sys_p, usr_p, max_tokens=bio_tokens, temp=0.95)
     bio = clean_line(raw_res)
 
     return bio if bio else random.choice(VIP_TRAIT_SEEDS)
-
 
 
 
@@ -495,18 +566,35 @@ def evolve_persona_on_levelup(old_trait: str, name: str, old_type: str, new_type
         return old_trait
 
     lang = config.get("language", "English")
-    sys_p = (
-        "CRITICAL: Output ONLY the final 1-sentence updated profile directly. Do NOT think aloud, plan, or use reasoning blocks. "
-        f"Rewrite a Battle for Wesnoth character's 1-sentence profile in {lang} (under 22 words) "
-        "to reflect a noticeable evolution after surviving combat and advancing in rank (level 2 = seasoned fighter, level 3+ = elite veteran). "
-        "Keep a recognizable thread of their original personality quirk or speech habit, but visibly show how battle experience has sharpened their confidence, tactics, or authority in their new class (do NOT invent specific weapon names; if non-sapient beast/monster, reflect greater ferocity and size)."
-    )
-    usr_p = (
-        f"Character: {name} ({rank}, race: {race}, gender: {gender.upper()}), promoted from [{old_type}] to [{new_type}] (now level {new_lvl}). "
-        f"Previous profile: {old_trait}. Evolved 1-sentence profile:"
-    )
-    evolved = clean_line(call_llm_raw(sys_p, usr_p, max_tokens=config.get("max_tokens", 500), temp=0.75 ))
+    is_deep = (config.get("context_level") == "deep_rp") or (len(old_trait.split()) > 35)
+    s_cnt = config.get("deep_rp_sentences", 5)
+    if is_deep:
+        sys_p = (
+            "CRITICAL: Output ONLY the final updated backstory directly. Do NOT think aloud, plan, or use reasoning blocks. "
+            f"Rewrite a Battle for Wesnoth character's backstory in {lang} (roughly {s_cnt} sentences) "
+            "to reflect their promotion after surviving combat (level 2 = seasoned fighter, level 3+ = elite veteran). "
+            "Preserve their original homeland, past life, and personal reason for fighting ('why they are here'), while showing how surviving bloodshed has deepened their resolve, hardened their outlook, or reshaped their purpose in their new rank (do NOT invent specific weapon names)."
+        )
+        usr_p = (
+            f"Character: {name} ({rank}, race: {race}, gender: {gender.upper()}), promoted from [{old_type}] to [{new_type}] (now level {new_lvl}). "
+            f"Previous backstory: {old_trait}. Evolved backstory:"
+        )
+        evo_tokens = max(config.get("max_tokens", 500), s_cnt * 45)
+    else:
+        sys_p = (
+            "CRITICAL: Output ONLY the final 1-sentence updated profile directly. Do NOT think aloud, plan, or use reasoning blocks. "
+            f"Rewrite a Battle for Wesnoth character's 1-sentence profile in {lang} (under 22 words) "
+            "to reflect a noticeable evolution after surviving combat and advancing in rank (level 2 = seasoned fighter, level 3+ = elite veteran). "
+            "Keep a recognizable thread of their original personality quirk or speech habit, but visibly show how battle experience has sharpened their confidence, tactics, or authority in their new class (do NOT invent specific weapon names; if non-sapient beast/monster, reflect greater ferocity and size)."
+        )
+        usr_p = (
+            f"Character: {name} ({rank}, race: {race}, gender: {gender.upper()}), promoted from [{old_type}] to [{new_type}] (now level {new_lvl}). "
+            f"Previous profile: {old_trait}. Evolved 1-sentence profile:"
+        )
+        evo_tokens = config.get("max_tokens", 500)
+    evolved = clean_line(call_llm_raw(sys_p, usr_p, max_tokens=evo_tokens, temp=0.75))
     return evolved if evolved else old_trait
+
 
 def get_or_create_persona(info: dict, skip_vip_llm: bool = False) -> tuple[str, str]:
     event = info.get("EVENT", "ATTACK")
@@ -528,12 +616,34 @@ def get_or_create_persona(info: dict, skip_vip_llm: bool = False) -> tuple[str, 
             "sentient soldiers speak plainly."
         )
 
-    db_key = f"VIP::{sp_id}::{sp_name}" if sp_rank in ("LEADER", "HERO") else f"UNIT::{sp_id}::{sp_name}"
+    is_vip = sp_rank in ("LEADER", "HERO")
+    db_key = f"VIP::{sp_id}::{sp_name}" if is_vip else f"UNIT::{sp_id}::{sp_name}::{sp_type}"
+
+    # On LEVEL_UP for a regular soldier, migrate previous class persona to the new class key
+    if not is_vip and event == "LEVEL_UP" and db_key not in personas:
+        prefix = f"UNIT::{sp_id}::{sp_name}::"
+        old_key = next((k for k in list(personas.keys()) if k.startswith(prefix)), None)
+        if old_key:
+            old_entry = personas.pop(old_key)
+            old_type = old_entry.get("type", "Unit")
+            old_trait = old_entry.get("persona", "")
+            old_entry["type"] = sp_type
+            if old_trait and random.random() < 0.85:
+                new_trait = evolve_persona_on_levelup(old_trait, sp_name, old_type, sp_type, sp_lvl, sp_race, sp_gender, sp_rank)
+                if new_trait != old_trait:
+                    debug_log(f"Persona Before [{sp_name} ({old_type})]: {old_trait}")
+                    old_entry["persona"] = new_trait
+                    print(f"   [Persona Evolved: {sp_name} -> {sp_type}] {new_trait}")
+            personas[db_key] = old_entry
+            if old_key in unit_recent_lines:
+                unit_recent_lines[db_key] = unit_recent_lines.pop(old_key)
+            save_json(PERSONAS_FILE, personas)
+            return db_key, personas[db_key]["persona"]
 
     if db_key not in personas:
         if sp_name == "Unnamed" and sp_rank != "LEADER":
             return db_key, ""
-        if sp_rank in ("LEADER", "HERO"):
+        if is_vip:
             if skip_vip_llm:
                 return db_key, ""
             print(f"   [VIP Lore] Generating persistent profile for {sp_name} ({sp_rank})...")
@@ -541,7 +651,7 @@ def get_or_create_persona(info: dict, skip_vip_llm: bool = False) -> tuple[str, 
         elif not config.get("use_archetypes", False):
             if skip_vip_llm or config.get("generation_mode") != "realtime":
                 return db_key, ""
-            if event == "DEATH":
+            if event in ("DEATH", "NEAR_DEATH"):
                 return db_key, ""
             print(f"   [Unit Lore] Generating profile for {sp_name} ({sp_type})...")
             trait = generate_vip_persona(sp_name, sp_type, sp_race, sp_gender, sp_rank, sp_lvl, scen_id, scen_name, sp_traits)
@@ -553,11 +663,11 @@ def get_or_create_persona(info: dict, skip_vip_llm: bool = False) -> tuple[str, 
         }
         save_json(PERSONAS_FILE, personas)
         print(f"   [Persona: {sp_name} | {sp_rank}] {trait}")
-    elif personas[db_key].get("type") != sp_type:
+    elif is_vip and personas[db_key].get("type") != sp_type:
         old_type = personas[db_key].get("type", "Unit")
         old_trait = personas[db_key].get("persona", "")
         personas[db_key]["type"] = sp_type
-        if old_trait and (sp_rank in ("LEADER", "HERO") or random.random() < 0.75):
+        if old_trait:
             new_trait = evolve_persona_on_levelup(old_trait, sp_name, old_type, sp_type, sp_lvl, sp_race, sp_gender, sp_rank)
             if new_trait != old_trait:
                 debug_log(f"Persona Before [{sp_name} ({old_type})]: {old_trait}")
@@ -568,17 +678,18 @@ def get_or_create_persona(info: dict, skip_vip_llm: bool = False) -> tuple[str, 
     return db_key, personas[db_key]["persona"]
 
 
-
 def cleanup_fallen_soldier(info: dict):
     sp_id = info.get("SP_ID", "unknown")
     sp_name = info.get("SP_NAME", "Unnamed")
+    sp_type = info.get("SP_TYPE", "Unit")
     sp_rank = info.get("SP_RANK", "REGULAR")
-    scen_id = info.get("SCEN_ID", "default")
-    db_key = f"UNIT::{sp_id}::{sp_name}"
+    db_key = f"UNIT::{sp_id}::{sp_name}::{sp_type}"
+    unit_recent_lines.pop(db_key, None)
     if sp_rank == "REGULAR" and db_key in personas:
         del personas[db_key]
         save_json(PERSONAS_FILE, personas)
         print(f"   [Memory] Regular soldier {sp_name} fell and was removed from active roster.")
+
 def parse_payload(payload: str) -> dict:
     data = {}
     for chunk in payload.split("|"):
@@ -1117,6 +1228,32 @@ def get_tactical_flavor(info: dict, event: str) -> str:
         elif tg_def >= 70 and random.random() < 0.55:
             hints.append(f"THE ENEMY is standing on {tg_terrain} which gives them great cover—comment on the enemy taking cover in {tg_terrain}!")
 
+    wspec_raw = [s.strip().lower() for s in info.get("WSPEC", "").split(",") if s.strip()]
+    tg_race_low = info.get("TG_RACE", "").lower()
+    unliving = tg_race_low in ("undead", "mechanical", "elemental")
+
+    if event != "DEFEND_LEADER" and wspec_raw:
+        if "backstab" in wspec_raw:
+            hints.append("ACTIVE BACKSTAB! An ally is distracting the enemy from the front while you strike their unguarded back for double damage—boast about catching them off guard!")
+        if "poison" in wspec_raw:
+            if unliving:
+                hints.append(f"Your [{weapon}] carries venom, but this foe ({tg_race_low}) has no living blood to poison—rely on raw steel instead!")
+            else:
+                hints.append(f"Your [{weapon}] is coated in deadly poison—taunt the enemy about the venom about to burn through their veins!")
+        if "slow" in wspec_raw:
+            hints.append(f"Your [{weapon}] entangles or slows the foe—remark on crippling their movement and dragging them down!")
+        if "charge" in wspec_raw:
+            hints.append(f"All-out CHARGE with [{weapon}]—double damage both ways! Roar about risking everything in a reckless, thunderous collision!")
+        if "drain" in wspec_raw and not unliving:
+            hints.append(f"Your [{weapon}] drains life force—relish stealing their vitality to mend your own wounds!")
+        if "berserk" in wspec_raw:
+            hints.append(f"BERSERK frenzy with [{weapon}]—you will fight to the death without stopping until one of you falls!")
+        if "marksman" in wspec_raw or "magical" in wspec_raw:
+            hints.append(f"Your [{weapon}] strikes with uncanny precision ({', '.join(wspec_raw)})—mock their cover, for they cannot dodge this blow!")
+        if "firststrike" in wspec_raw:
+            hints.append(f"FIRST STRIKE reach with [{weapon}]—you will skewer them before they even get close enough to swing!")
+
+
     return f" [TACTICAL CONTEXT: {random.choice(hints)}]" if hints else ""
 
 
@@ -1193,6 +1330,13 @@ def _build_realtime_reply_inner(info: dict) -> str:
     scen_id = info.get("SCEN_ID", "unknown")
     scen_name = info.get("SCEN_NAME", "Battle")
     weapon = info.get("WEAPON", "weapon")
+    wrange = info.get("WRANGE", "")
+    wtype = info.get("WTYPE", "")
+    weapon_desc = weapon
+    if wrange or wtype:
+        details = ", ".join(x for x in (wrange, wtype) if x)
+        weapon_desc = f"{weapon} ({details})"
+
     tod = info.get("TOD", "day")
     sp_terrain = info.get("SP_TERRAIN", info.get("TERRAIN", "open ground"))
     tg_terrain = info.get("TG_TERRAIN", info.get("TERRAIN", "open ground"))
@@ -1205,45 +1349,61 @@ def _build_realtime_reply_inner(info: dict) -> str:
     ctx_level = config.get("context_level", "full")
     hero_scen_key = f"{scen_id}::{sp_id}"
     wound_note = "" if (event in ("DEATH", "LEVEL_UP") or ctx_level == "lite") else get_wound_note(sp_hp)
-    tactical_note = get_tactical_flavor(info, event) if ctx_level == "full" else ""
+    tactical_note = get_tactical_flavor(info, event) if ctx_level in ("full", "deep_rp") else ""
 
     if event == "LEVEL_UP":
+        gear_hint = f" (Your weapons: [{weapon}].)" if weapon and weapon != "promotion" else ""
         if sp_rank in ("LEADER", "HERO"):
-            style_rule = f"LEVEL UP to rank {sp_lvl} ({sp_type})! Deliver a triumphant 2-3 sentence speech (25-38 words) rallying allies (or a 1-sentence dominant roar/transformation if non-sapient)."
+            style_rule = (
+                f"You have just proven yourself in combat and advanced to {sp_type}!{gear_hint} "
+                "Deliver a vivid 2-sentence reaction in first person fitting your class, race, and character (whether sharper martial grit, deeper arcane mastery, or monstrous growth—never RPG stats or LitRPG power-up clichés). "
+                "(Or a 1-sentence feral roar if non-sapient.)"
+            )
             tokens_limit = 190
         else:
-            style_rule = f"LEVEL UP to rank {sp_lvl} ({sp_type})! Deliver a proud 1-sentence battle cry (10-16 words) (or a 1-sentence surge of feral strength if non-sapient)."
+            style_rule = (
+                f"You have just proven yourself in combat and advanced to {sp_type}!{gear_hint} "
+                "Utter a vivid 1-sentence battle cry in first person fitting your class, race, and character (whether sharper grit, arcane mastery, or monstrous growth—never RPG stats or LitRPG power-up clichés). "
+                "(Or a 1-sentence feral roar if non-sapient.)"
+            )
             tokens_limit = 95
     elif event == "DEATH":
         if sp_rank in ("LEADER", "HERO"):
-            style_rule = f"FATAL BLOW from your killer {tg_name} ({tg_type}, [{weapon}])! You are collapsing and CANNOT fight back—deliver bitter or defiant dying words (2 sentences, 20-32 words) without repeating your attack lines (or a 1-sentence death collapse if non-sapient)."
+            style_rule = f"FATAL BLOW from your killer {tg_name} ({tg_type}, [{weapon_desc}])! You are collapsing and CANNOT fight back—deliver bitter or defiant dying words (2 sentences, 20-32 words) without repeating your attack lines (or a 1-sentence death collapse if non-sapient)."
             tokens_limit = 180
         else:
-            style_rule = f"FATAL BLOW from your killer {tg_name} ({tg_type}, [{weapon}])! You are collapsing and CANNOT fight back—utter bitter or defiant dying words (7-14 words) as you fall (or a 1-sentence death collapse if non-sapient)."
+            style_rule = f"FATAL BLOW from your killer {tg_name} ({tg_type}, [{weapon_desc}])! You are collapsing and CANNOT fight back—utter bitter or defiant dying words (7-14 words) as you fall (or a 1-sentence death collapse if non-sapient)."
+            tokens_limit = 110
+    elif event == "NEAR_DEATH":
+        if sp_rank in ("LEADER", "HERO"):
+            style_rule = f"BARELY SURVIVED a near-fatal clash with {tg_name} ({tg_type}, [{weapon_desc}]) at {sp_hp} HP! Gasping through blood and shock, deliver a gritty 2-sentence reaction (20-32 words) about cheating death by a hair's breadth (or a 1-sentence wounded snarl/retreat if non-sapient)."
+            tokens_limit = 175
+        else:
+            style_rule = f"BARELY SURVIVED a near-fatal clash with {tg_name} ({tg_type}, [{weapon_desc}]) at {sp_hp} HP! Gasping in shock and pain, utter a raw 1-sentence reaction (10-18 words) about surviving by a miracle (or a 1-sentence pained hiss/snarl if non-sapient)."
             tokens_limit = 110
     elif event == "DEFEND_LEADER":
         angle_hint = random.choice(DEFEND_LEADER_ANGLES) if config.get("use_archetypes", False) else "React unpredictably from your unique personality to the attacker and their weapon."
-        style_rule = f"DEFENDING LEADER on [{sp_terrain}] against {tg_name} ({tg_type}, [{weapon}]). {angle_hint} Write 2-3 sentences (25-36 words) without claiming you attacked first (or a 1-sentence counter-lunge if non-sapient)."
+        style_rule = f"DEFENDING LEADER on [{sp_terrain}] against {tg_name} ({tg_type}, [{weapon_desc}]). {angle_hint} Write 2-3 sentences (25-36 words) without claiming you attacked first (or a 1-sentence counter-lunge if non-sapient)."
         tokens_limit = 185
     else:
         if tg_rank == "LEADER":
             strike_hint = random.choice(BOSS_STRIKE_ANGLES) if config.get("use_archetypes", False) else "Deliver a bold 2-3 sentence challenge (25-40 words) aimed at the enemy leader."
-            style_rule = f"ATTACKER on [{sp_terrain}] striking enemy leader {tg_name} with [{weapon}]. {strike_hint} (Or a 1-sentence vicious attack if non-sapient.)"
+            style_rule = f"ATTACKER on [{sp_terrain}] striking enemy leader {tg_name} with [{weapon_desc}]. {strike_hint} (Or a 1-sentence vicious attack if non-sapient.)"
             tokens_limit = 200
         elif sp_rank == "LEADER":
-            style_rule = f"ATTACKING LEADER on [{sp_terrain}] striking {tg_type} with [{weapon}]. Deliver a commanding 2-sentence remark (18-28 words) (or a 1-sentence brutal strike if non-sapient)."
+            style_rule = f"ATTACKING LEADER on [{sp_terrain}] striking {tg_type} with [{weapon_desc}]. Deliver a commanding 2-sentence remark (18-28 words) (or a 1-sentence brutal strike if non-sapient)."
             tokens_limit = 150
         elif sp_rank == "HERO":
             is_epic = (not config["hero_epic_once"] or hero_scen_key not in hero_spoken_epic)
             if is_epic:
                 hero_spoken_epic.add(hero_scen_key)
-                style_rule = f"ATTACKER (HERO) on [{sp_terrain}] charging {tg_name} ({tg_type}) with [{weapon}]. Deliver a dramatic 2-3 sentence speech (25-38 words) (or a 1-2 sentence strike description if non-sapient)."
+                style_rule = f"ATTACKER (HERO) on [{sp_terrain}] charging {tg_name} ({tg_type}) with [{weapon_desc}]. Deliver a dramatic 2-3 sentence speech (25-38 words) (or a 1-2 sentence strike description if non-sapient)."
                 tokens_limit = 190
             else:
-                style_rule = f"ATTACKER (VETERAN) on [{sp_terrain}] striking {tg_name} ({tg_type}) with [{weapon}]. Deliver a punchy tactical remark (12-18 words) (or a 1-sentence lunge if non-sapient)."
+                style_rule = f"ATTACKER (VETERAN) on [{sp_terrain}] striking {tg_name} ({tg_type}) with [{weapon_desc}]. Deliver a punchy tactical remark (12-18 words) (or a 1-sentence lunge if non-sapient)."
                 tokens_limit = 105
         else:
-            style_rule = f"ATTACKER on [{sp_terrain}] striking {tg_name} ({tg_type}) with [{weapon}]. Deliver ONE lively, expressive battle cry (10-16 words) fitting your weapon and personality (or a 1-sentence creature action if non-sapient)."
+            style_rule = f"ATTACKER on [{sp_terrain}] striking {tg_name} ({tg_type}) with [{weapon_desc}]. Deliver ONE lively, expressive battle cry (10-16 words) fitting your weapon and personality (or a 1-sentence creature action if non-sapient)."
             tokens_limit = 90
 
     lang = config.get("language", "English")
@@ -1259,36 +1419,39 @@ def _build_realtime_reply_inner(info: dict) -> str:
     if ctx_level == "lite":
         timing_short = " Strike is BEFORE impact—never narrate hit/damage." if event == "ATTACK" else ""
         system_prompt = (
-            f"Output ONLY 1 Battle for Wesnoth combat line in {lang} (no reasoning/asterisks; if mixing narration and dialogue, put spoken words in '...'). "
+            f"Output ONLY the raw in-character line or stage direction in {lang} (no reasoning, intros, [Note:] blocks, dice rolls, HP numbers, or asterisks; put spoken words in '...'). "
             f"Non-sapient beasts/monsters/zombies: 1-sentence third-person action of SPEAKER only. "
             f"Sapient: first-person speech as SPEAKER ({sp_gender.upper()}) vs {tg_gender.upper()}.{timing_short}{custom_style}"
         )
         p_short = f" | Persona: {persona}" if persona else ""
         target_short = "" if event == "LEVEL_UP" else f" -> Target: {tg_name} ({tg_type}, {tg_gender.upper()})"
         user_prompt = (
-            f"Event: {event} | SPEAKER: {sp_name} ({sp_rank}, {sp_type}, {sp_race}, {sp_gender.upper()}, tile: {sp_terrain}, weapon: [{weapon}]){p_short}{target_short}{clash_context}\n"
+            f"Event: {event} | SPEAKER: {sp_name} ({sp_rank}, {sp_type}, {sp_race}, {sp_gender.upper()}, tile: {sp_terrain}, weapon: [{weapon_desc}]){p_short}{target_short}{clash_context}\n"
             f"Task: {style_rule}\nLine in {lang}:"
         )
     elif ctx_level == "balanced":
         timing_bal = " Strike is BEFORE impact—describe only the wind-up or battle cry, NEVER landing a hit or damage." if event == "ATTACK" else ""
         system_prompt = (
-            f"Output ONLY 1 Battle for Wesnoth line in {lang} (no reasoning/asterisks; put spoken words in '...' if mixed with narration).\n"
+            f"Output ONLY the raw in-character line or stage direction in {lang} (no reasoning, intros, [Note:] blocks, dice rolls, HP numbers, or asterisks; put spoken words in '...' if mixed with narration).\n"
             f"1. Sapient beings speak strictly in first person as SPEAKER ({sp_gender.upper()}) addressing {tg_gender.upper()}, never narrating target's actions.\n"
             "2. Non-sapient beasts, monsters, or mindless zombies: 1-sentence third-person stage direction of SPEAKER only.\n"
             f"3. {style_rule}{timing_bal}\n"
-            f"4. Use natural {lang} grammar, keep terrains distinct, and avoid repeating your previous lines.{custom_style}"
+            f"4. Use natural {lang} grammar, keep terrains distinct, and shift focus to the current target rather than repeating your last line.{custom_style}"
         )
         if event == "LEVEL_UP":
             opponent_block = "OPPONENT: None (advancement)"
         elif event == "DEATH":
-            opponent_block = f"KILLER: {tg_name} ({tg_rank}, {tg_type}, {tg_race}, {tg_gender.upper()}, tile: {tg_terrain}) with [{weapon}]"
+            opponent_block = f"KILLER: {tg_name} ({tg_rank}, {tg_type}, {tg_race}, {tg_gender.upper()}, tile: {tg_terrain}) with [{weapon_desc}]"
         elif event == "DEFEND_LEADER":
-            opponent_block = f"ATTACKER: {tg_name} ({tg_rank}, {tg_type}, {tg_race}, {tg_gender.upper()}, tile: {tg_terrain}) with [{weapon}]"
+            opponent_block = f"ATTACKER: {tg_name} ({tg_rank}, {tg_type}, {tg_race}, {tg_gender.upper()}, tile: {tg_terrain}) with [{weapon_desc}]"
         else:
-            opponent_block = f"TARGET: {tg_name} ({tg_rank}, {tg_type}, {tg_race}, {tg_gender.upper()}, tile: {tg_terrain}) | Weapon: [{weapon}]"
+            opponent_block = f"TARGET: {tg_name} ({tg_rank}, {tg_type}, {tg_race}, {tg_gender.upper()}, tile: {tg_terrain}) | Weapon: [{weapon_desc}]"
 
         my_prev = unit_recent_lines.get(db_key, []) if db_key else []
-        self_history_block = "\nPrevious lines (avoid repeating): " + " | ".join(my_prev) if my_prev else ""
+        self_history_block = (
+            "\n[LAST LINE SPOKEN — keep continuity & character voice, but use a DIFFERENT opening and fresh wording; NEVER copy sentences from it]: "
+            + " | ".join(my_prev)
+        ) if my_prev else ""
 
         user_prompt = (
             f"Battle: '{scen_name}', turn {turn}, {tod} | {event}\n"
@@ -1301,35 +1464,43 @@ def _build_realtime_reply_inner(info: dict) -> str:
         )
     else:
         timing_rule = " The strike is ONLY beginning—dice have NOT been rolled yet. Describe ONLY the wind-up, charge, aim, or battle cry BEFORE impact; NEVER describe landing a hit, dealing damage, wounding, or the target's reaction." if event == "ATTACK" else ""
+        rp_depth_rule = (
+            "5. DEEP-RP FOCUS: Let SPEAKER's personal backstory, past life, and deeper reason for fighting ('why they are here') subtly color their thoughts, doubts, vows, or dying words—not just the immediate sword swing."
+            if ctx_level == "deep_rp" else ""
+        )
         system_prompt = (
-            f"Output ONLY the character's spoken line or creature stage direction in {lang}—no reasoning, asterisks, modern anachronisms, or game percentages.\n"
+            f"Output ONLY the raw in-character line or stage direction in {lang}. "
+            f"NEVER write intros, rule explanations, [Note: ...] blocks, dice-roll announcements, asterisks, modern anachronisms, or game stats/HP numbers.\n"
             f"Rules for Battle for Wesnoth tactical combat:\n"
             f"1. Sapient beings and sentient undead speak strictly in first person as 'SPEAKER' (without addressing yourself by your own name), matching YOUR gender ({sp_gender.upper()}) and addressing the opponent's gender ({tg_gender.upper()}). If you include any action narration alongside spoken dialogue, enclose the spoken words in single quotes ('...') so speech stands out clearly.\n"
             "2. Check ONLY SPEAKER's species/nature: if SPEAKER is a non-sapient beast, monster, or mindless undead, write a 1-sentence third-person stage direction of SPEAKER's action; otherwise, speak strictly in first person as SPEAKER (never narrate the target's actions).\n"
             f"3. {style_rule}{timing_rule}\n"
-            f"4. Use natural {lang} grammar, never mix up your terrain with the enemy's terrain, and avoid repeating your own previous lines.{custom_style}"
+            f"4. Use natural {lang} grammar, never mix up your terrain with the enemy's terrain, and avoid repeating your own previous lines.{custom_style}\n"
+            f"{rp_depth_rule}"
         )
-
         if event == "LEVEL_UP":
             opponent_block = "OPPONENT: None (self advancement)"
         elif event == "DEATH":
             opponent_block = (
                 f"KILLER: {tg_name} (rank: {tg_rank}, class: {tg_type}, race: {tg_race}, STRICT GENDER: {tg_gender.upper()}, "
-                f"standing on: {tg_terrain}, HP: {tg_hp}) who just slew SPEAKER with [{weapon}]"
+                f"standing on: {tg_terrain}, HP: {tg_hp}) who just slew SPEAKER with [{weapon_desc}]"
             )
         elif event == "DEFEND_LEADER":
             opponent_block = (
                 f"INCOMING ATTACKER: {tg_name} (rank: {tg_rank}, class: {tg_type}, race: {tg_race}, STRICT GENDER: {tg_gender.upper()}, "
-                f"standing on: {tg_terrain}, HP: {tg_hp}) striking SPEAKER with [{weapon}]"
+                f"standing on: {tg_terrain}, HP: {tg_hp}) striking SPEAKER with [{weapon_desc}]"
             )
         else:
             opponent_block = (
                 f"TARGET ENEMY: {tg_name} (rank: {tg_rank}, class: {tg_type}, race: {tg_race}, STRICT GENDER: {tg_gender.upper()}, "
-                f"standing on: {tg_terrain}, HP: {tg_hp}) | SPEAKER's weapon: [{weapon}]"
+                f"standing on: {tg_terrain}, HP: {tg_hp}) | SPEAKER's weapon: [{weapon_desc}]"
             )
 
         my_prev = unit_recent_lines.get(db_key, []) if db_key else []
-        self_history_block = "\nYour own previous lines in this battle (DO NOT repeat or reuse the same phrasing): " + " | ".join(my_prev) if my_prev else ""
+        self_history_block = (
+            "\n[LAST LINE SPOKEN — keep continuity & character voice, but use a DIFFERENT opening and fresh wording; NEVER copy sentences from it]: "
+            + " | ".join(my_prev)
+        ) if my_prev else ""
 
         user_prompt = (
             f"Scenario: '{scen_name}', turn {turn}, {tod} | Event: {event}\n"
@@ -1339,16 +1510,17 @@ def _build_realtime_reply_inner(info: dict) -> str:
             f"{opponent_block}"
             f"{clash_context}"
             f"{self_history_block}\n"
-            f"Line in {lang} (spoken dialogue, or third-person stage direction if non-sapient):"
+            f"Line in {lang}:"
         )
 
     reply = clean_line(call_llm_raw(system_prompt, user_prompt, max_tokens=tokens_limit, temp=0.90))
     if reply:
-        if db_key:
-            unit_recent_lines.setdefault(db_key, deque(maxlen=2)).append(reply)
+        if db_key and event != "DEATH":
+            unit_recent_lines.setdefault(db_key, deque(maxlen=1)).append(reply)
         if event == "ATTACK":
             last_strike_line[f"{sp_name}->{tg_name}"] = reply
     return reply
+
 
 print(f"\nConfiguration active [{MODE_LABELS.get(config['generation_mode'])}]! Waiting for Wesnoth...\n")
 last_id = None
@@ -1374,6 +1546,10 @@ while True:
                     if event == "INIT_SCENARIO":
                         scen_id = info.get("SCEN_ID", "default")
                         scen_name = info.get("SCEN_NAME", "Battle")
+                        unit_recent_lines.clear()
+                        last_strike_line.clear()
+                        hero_spoken_epic.clear()
+                        leader_state.clear()
                         print(f"\n[INIT_SCENARIO ID:{req_id}] Scenario '{scen_name}' ({scen_id}) loaded.")
                         write_wml_reply(req_id, "")
                         if mode == "smart_pool":
@@ -1386,7 +1562,8 @@ while True:
                         sp_name = info.get("SP_NAME", "Unnamed")
                         sp_rank = info.get("SP_RANK", "REGULAR")
                         scen_id = info.get("SCEN_ID", "default")
-                        db_key = f"VIP::{sp_id}::{sp_name}" if sp_rank in ("LEADER", "HERO") else f"UNIT::{sp_id}::{sp_name}"
+                        sp_type = info.get("SP_TYPE", "Unit")
+                        db_key = f"VIP::{sp_id}::{sp_name}" if sp_rank in ("LEADER", "HERO") else f"UNIT::{sp_id}::{sp_name}::{sp_type}"
                         if db_key in personas and personas[db_key].get("persona"):
                             desc = personas[db_key]["persona"]
                         elif not config.get("use_archetypes", False) and config.get("generation_mode") == "realtime":
@@ -1432,10 +1609,13 @@ while True:
                     else:
                         if event == "DEATH":
                             chance = 100 if sp_rank in ("LEADER", "HERO") else config["regular_death_chance"]
+                        elif event == "NEAR_DEATH":
+                            chance = 85 if sp_rank in ("LEADER", "HERO") else 55
                         elif event == "LEVEL_UP" or sp_rank == "LEADER" or tg_rank == "LEADER":
                             chance = 100
                         else:
                             chance = config["hero_chance"] if sp_rank == "HERO" else config["regular_chance"]
+
 
                         if random.randint(1, 100) > chance:
                             stats["skipped"] += 1
