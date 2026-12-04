@@ -4,8 +4,8 @@
 ![Python](https://img.shields.io/badge/Python-3.8%2B-green)
 ![Dependencies](https://img.shields.io/badge/Dependencies-Zero-brightgreen)
 
-- **Deep-RP Gameplay Showcase (v4.3):** [Watch Deep-RP Backstories, Boss Duel & Rank Evolution on YouTube](YOUR_NEW_VIDEO_LINK)
-- **Full Scenario Playthrough (v4.1):** [Watch Full Campaign Scenario Playthrough on YouTube](https://youtube.com)
+- **Deep-RP Gameplay Showcase (v4.3):** [Watch Deep-RP Backstories, Boss Duel & Rank Evolution on YouTube][(https://youtube.com)](https://youtu.be/q41BSxs-JpM?si=mrvI2letffcguEM5)
+- **Full Scenario Playthrough (v4.1):** [Watch Full Campaign Scenario Playthrough on YouTube][(https://youtube.com)](https://youtu.be/KPvMiFPTTeA?si=A46VC5gNZ9VZ3P4-)
 
 Bring your *Battle for Wesnoth* (1.18+) campaigns and skirmishes to life with dynamic, context-aware unit dialogue powered by a local or cloud LLM (**LM Studio**, **Ollama**, **Player2**, **KoboldCpp**, **OpenRouter**, **DeepSeek**, or any OpenAI-compatible API).
 
