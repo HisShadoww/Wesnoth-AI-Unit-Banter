@@ -68,6 +68,7 @@ DEFAULT_CONFIG = {
     "hero_epic_once": True,
     "leader_defend_reply": True,
     "level_up_reply": True,
+    "commander_turn_mode": "dynamic",  # off | dynamic | every_turn
     "custom_style_prompt": "",
     "use_archetypes": False,
     "debug_mode": False,
@@ -84,7 +85,10 @@ recent_lines = deque(maxlen=0)
 unit_recent_lines = {}
 last_strike_line = {}
 hero_spoken_epic = set()
+TURN_SITUATIONS = ("ADVANTAGE", "PRESSURE", "LOSSES", "REINFORCE", "STALEMATE")
+
 leader_state = {}
+commander_turn_cd = {}
 stats = {"spoken": 0, "skipped": 0, "cached": 0}
 matrix_lock = threading.Lock()
 file_lock = threading.Lock()
@@ -241,6 +245,24 @@ def ask_display_mode(current_disp: str) -> str:
         print("Please enter a number from 1 to 5.")
 
 
+def ask_commander_turn_mode(current_mode: str) -> str:
+    print("\nSelect Commander End-of-Turn Commentary Mode:")
+    print("  [1] Off         (commanders speak only during direct combat)")
+    print("  [2] Dynamic     (commanders react on major losses, kills, heavy bruising, or big recruits — with cooldown)")
+    print("  [3] Every Round (one unified council exchange at the end of each full round covering all sides)")
+    print("  [4] Every Turn  (visible commanders exchange remarks at the end of every single side's turn)")
+    mapping = {"1": "off", "2": "dynamic", "3": "every_round", "4": "every_turn"}
+    cur_num = {"off": "1", "dynamic": "2", "every_round": "3", "every_turn": "4"}.get(current_mode, "2")
+    while True:
+        raw = input(f"Choice [1-4, Enter = {cur_num}]: ").strip()
+        if raw == "":
+            return current_mode
+        if raw in mapping:
+            return mapping[raw]
+        print("Please enter 1, 2, 3, or 4.")
+
+
+
 def ask_context_level(current_level: str) -> str:
     print("\nSelect Prompt Context Level (Token / Depth Usage):")
     print("  [1] Lite     (~120-150 tok — compact prompts, max battery/token saver + boss retorts)")
@@ -298,7 +320,8 @@ def setup_config() -> dict:
         print(f"  [1] Language & Style       ({cfg['language']} | Style: {style_txt} | Persona: {arch_txt})")
         print(f"  [2] Talk Chances & Pacing  (Reg: {cfg['regular_chance']}% | Hero: {cfg['hero_chance']}% | Death: {cfg['regular_death_chance']}% | Epic: {'Once' if cfg['hero_epic_once'] else 'All'})")
         disp_short = cfg.get("display_mode", "dialog")
-        print(f"  [3] Combat Triggers & UI   (Display: {disp_short} | Boss Retorts: {'Yes' if cfg['leader_defend_reply'] else 'No'} | Level-Up: {'Yes' if cfg['level_up_reply'] else 'No'} | Debug: {'Yes' if cfg['debug_mode'] else 'No'})")
+        cmd_short = cfg.get("commander_turn_mode", "dynamic")
+        print(f"  [3] Combat Triggers & UI   (Display: {disp_short} | TurnSum: {cmd_short} | Boss Retorts: {'Yes' if cfg['leader_defend_reply'] else 'No'} | LvlUp: {'Yes' if cfg['level_up_reply'] else 'No'})")
         ctx_short = cfg.get("context_level", "full")
         if ctx_short == "deep_rp":
             ctx_short = f"deep_rp ({cfg.get('deep_rp_sentences', 5)} sent.)"
@@ -316,15 +339,16 @@ def setup_config() -> dict:
             cfg["use_archetypes"] = ask_bool("Use preset archetypes for regular units (No = unique AI-generated personality per unit)?", cfg.get("use_archetypes", False))
             save_json(CONFIG_FILE, cfg)
         elif choice == "2":
-            cfg["regular_chance"] = ask_int("Talk chance for regular soldiers (0-100%)", cfg["regular_chance"])
-            cfg["hero_chance"] = ask_int("Talk chance for officers / HERO units (0-100%)", cfg["hero_chance"])
-            cfg["regular_death_chance"] = ask_int("Death speech chance for regular soldiers (0-100%)", cfg["regular_death_chance"])
+            cfg["regular_chance"] = ask_int("Talk chance for regular soldiers (0-100%, 0 = skip in Smart Pool)", cfg["regular_chance"])
+            cfg["hero_chance"] = ask_int("Talk chance for officers / HERO units (0-100%, 0 = skip in Smart Pool)", cfg["hero_chance"])
+            cfg["regular_death_chance"] = ask_int("Death speech chance for regular soldiers (0-100%, 0 = skip in Smart Pool)", cfg["regular_death_chance"])
             cfg["hero_epic_once"] = ask_bool("Limit long HERO speeches to 1st attack per scenario + vs Leaders?", cfg["hero_epic_once"])
             save_json(CONFIG_FILE, cfg)
         elif choice == "3":
             cfg["display_mode"] = ask_display_mode(cfg.get("display_mode", "dialog"))
+            cfg["commander_turn_mode"] = ask_commander_turn_mode(cfg.get("commander_turn_mode", "dynamic"))
             cfg["leader_defend_reply"] = ask_bool("Should Leaders retort when attacked in defense?", cfg["leader_defend_reply"])
-            cfg["level_up_reply"] = ask_bool("Generate triumph speech when a unit levels up?", cfg["level_up_reply"])
+            cfg["level_up_reply"] = ask_bool("Generate triumph speech when a unit levels up? (No = skip in Smart Pool)", cfg["level_up_reply"])
             cfg["debug_mode"] = ask_bool("Enable verbose Debug logs in console (pool progress & timings)?", cfg["debug_mode"])
             save_json(CONFIG_FILE, cfg)
         elif choice == "4":
@@ -356,7 +380,7 @@ def setup_config() -> dict:
                 "All pre-generated / cached battle lines in scenario_matrix.json will be wiped!"
             )
 
-print("=== AI Unit Banter Bridge v4.3.0 for Battle for Wesnoth ===")
+print("=== AI Unit Banter Bridge v4.4.0 for Battle for Wesnoth ===")
 print(f"Detected Wesnoth userdata path: {USER_DIR}")
 
 if not os.path.isdir(ADDON_DIR):
@@ -727,7 +751,9 @@ def build_pool_key(scen_id: str, event: str, unit_type: str, gender: str, arch_t
     return f"GLOBAL::{event}::{unit_type}::{gender}::{arch_tag}::{terrain}"
 
 
-def build_vip_pool_key(scen_id: str, event: str, sp_id: str, sp_name: str) -> str:
+def build_vip_pool_key(scen_id: str, event: str, sp_id: str, sp_name: str, situation: str = "") -> str:
+    if event == "TURN_SUMMARY" and situation:
+        return f"{scen_id}::VIP::TURN_SUMMARY::{situation}::{sp_id}::{sp_name}"
     return f"{scen_id}::VIP::{event}::{sp_id}::{sp_name}"
 
 
@@ -753,7 +779,21 @@ def generate_mega_batch(batch_items: list[tuple[str, dict]], count: int = 3, avo
         sp_name = meta.get("sp_name", "")
         sp_rank = meta.get("sp_rank", "REGULAR")
 
-        if ev == "LEVEL_UP":
+        if ev == "TURN_SUMMARY":
+            sit = meta.get("situation", "STALEMATE")
+            sit_desc_map = {
+                "ADVANTAGE": "your forces just dealt heavy blows, slew foes, or hold a clear advantage on the field—issue a confident, commanding remark rallying your troops or mocking the enemy",
+                "PRESSURE": "the enemy outnumbers or presses your ranks hard—bark a gritty, resolute order to hold the line and stand firm",
+                "LOSSES": "your ranks just took painful losses or heavy wounds this turn—react with grim anger, resolve, or mourning for fallen soldiers without naming specific victims",
+                "REINFORCE": "you just mustered fresh reinforcements onto the field—comment on bringing new troops into the fight and preparing the next push",
+                "STALEMATE": "the lines are maneuvering and holding position—deliver a sharp tactical observation about the battlefield, weather/time, or the coming clash",
+            }
+            sit_hint = sit_desc_map.get(sit, sit_desc_map["STALEMATE"])
+            task = (
+                f"end-of-turn commander battlefield remarks (2 sentences, 18-30 words) as {sp_name} ({u_type}, {race}) surveying the fight: {sit_hint} "
+                "(keep it applicable to any turn—never invent specific unit names or exact casualty numbers)"
+            )
+        elif ev == "LEVEL_UP":
             if sp_rank in ("LEADER", "HERO"):
                 task = (
                     f"grand, triumphant level-up speeches (2-3 sentences, 25-38 words) upon advancing to {u_type}, rallying allies and swearing victory—"
@@ -769,9 +809,12 @@ def generate_mega_batch(batch_items: list[tuple[str, dict]], count: int = 3, avo
                 task = "dramatic, memorable final words (2 sentences, 20-32 words) upon taking a fatal blow—or dying animal/monster sounds if non-sapient"
             else:
                 task = "vivid final dying breaths (8-16 words) matching your biological nature—final words/curse if sapient, or dying animal/undead sounds and pain if non-sapient (NO human speech for beasts/corpses)"
+        elif ev == "NEAR_DEATH":
+            task = "desperate, breathless survival reactions (2 sentences, 18-30 words) after barely surviving a near-fatal blow on a sliver of HP—gasping through pain and shock, no boasts of easy victory"
         elif ev == "DEFEND_LEADER":
             loc = f" while holding ground on {terrain}" if terrain else ""
             task = f"commanding, dramatic leader retorts (2-3 sentences, 25-38 words) when struck in battle{loc}—displaying authority, wrath, or aristocratic disdain"
+
         else:
             loc = f" while fighting on {terrain}" if (terrain and terrain != "ANY") else ""
             if sp_rank in ("LEADER", "HERO"):
@@ -919,6 +962,11 @@ def prewarm_scenario_worker(passport: dict, gen_id: int):
         u[0] for u in units if u[0] not in {v["type"] for v in vips}
     }
 
+    want_reg_atk = (config.get("regular_chance", 45) > 0) or (config.get("hero_chance", 75) > 0)
+    want_reg_death = (config.get("regular_death_chance", 65) > 0)
+    want_lvl_up = bool(config.get("level_up_reply", True))
+    cmd_turn_mode = config.get("commander_turn_mode", "dynamic")
+
     tasks = []
     # 1. Priority 1: Army LEADERS
     if mode == "smart_pool":
@@ -933,13 +981,26 @@ def prewarm_scenario_worker(passport: dict, gen_id: int):
                 "SP_TRAITS": v.get("traits", ""),
                 "SCEN_ID": scen_id, "SCEN_NAME": scen_name
             })
-            for ev in ("ATTACK", "DEFEND_LEADER", "DEATH", "LEVEL_UP"):
+            leader_evs = ["ATTACK", "NEAR_DEATH", "DEATH"]
+            if config.get("leader_defend_reply", True):
+                leader_evs.append("DEFEND_LEADER")
+            if want_lvl_up:
+                leader_evs.append("LEVEL_UP")
+            for ev in leader_evs:
                 pk = build_vip_pool_key(scen_id, ev, v["id"], v["name"])
                 tasks.append((pk, {
                     "scen_name": scen_name, "event": ev, "unit_type": v["type"], "race": v["race"],
                     "gender": v["gender"], "persona_desc": v_persona, "terrain": "",
                     "sp_name": v["name"], "sp_rank": "LEADER"
                 }))
+            if cmd_turn_mode != "off":
+                for sit in TURN_SITUATIONS:
+                    pk = build_vip_pool_key(scen_id, "TURN_SUMMARY", v["id"], v["name"], situation=sit)
+                    tasks.append((pk, {
+                        "scen_name": scen_name, "event": "TURN_SUMMARY", "unit_type": v["type"], "race": v["race"],
+                        "gender": v["gender"], "persona_desc": v_persona, "terrain": "",
+                        "sp_name": v["name"], "sp_rank": "LEADER", "situation": sit
+                    }))
 
     # 2. Priority 2: Universal ANY attacks + DEATH + LEVEL_UP for all global units
     arch_pairs = [
@@ -957,19 +1018,22 @@ def prewarm_scenario_worker(passport: dict, gen_id: int):
         if u_type in leader_only_types:
             continue
         for a_tag, a_desc in arch_pairs:
-            tasks.append((build_pool_key(scen_id, "ATTACK", u_type, u_gender, a_tag, "ANY"), {
-                "scen_name": scen_name, "event": "ATTACK", "unit_type": u_type,
-                "race": u_race, "gender": u_gender, "persona_desc": a_desc, "terrain": "ANY"
-            }))
-            tasks.append((build_pool_key(scen_id, "DEATH", u_type, u_gender, a_tag), {
-                "scen_name": scen_name, "event": "DEATH", "unit_type": u_type,
-                "race": u_race, "gender": u_gender, "persona_desc": a_desc
-            }))
-            for adv in adv_list[:2]:
-                tasks.append((build_pool_key(scen_id, "LEVEL_UP", adv, u_gender, a_tag), {
-                    "scen_name": scen_name, "event": "LEVEL_UP", "unit_type": adv,
+            if want_reg_atk:
+                tasks.append((build_pool_key(scen_id, "ATTACK", u_type, u_gender, a_tag, "ANY"), {
+                    "scen_name": scen_name, "event": "ATTACK", "unit_type": u_type,
+                    "race": u_race, "gender": u_gender, "persona_desc": a_desc, "terrain": "ANY"
+                }))
+            if want_reg_death:
+                tasks.append((build_pool_key(scen_id, "DEATH", u_type, u_gender, a_tag), {
+                    "scen_name": scen_name, "event": "DEATH", "unit_type": u_type,
                     "race": u_race, "gender": u_gender, "persona_desc": a_desc
                 }))
+            if want_lvl_up:
+                for adv in adv_list[:2]:
+                    tasks.append((build_pool_key(scen_id, "LEVEL_UP", adv, u_gender, a_tag), {
+                        "scen_name": scen_name, "event": "LEVEL_UP", "unit_type": adv,
+                        "race": u_race, "gender": u_gender, "persona_desc": a_desc
+                    }))
 
     detail = config.get("pool_detail", "fast")
 
@@ -995,7 +1059,7 @@ def prewarm_scenario_worker(passport: dict, gen_id: int):
                 }))
 
     # 4. Priority 4: Terrain variants (balanced = top 4 terrains, full = all terrains, fast = skip)
-    if detail in ("balanced", "full"):
+    if want_reg_atk and detail in ("balanced", "full"):
         target_terrains = terrains[:4] if detail == "balanced" else terrains
         for u_type, u_race, u_gender, _ in units:
             if u_type in leader_only_types:
@@ -1112,10 +1176,13 @@ def pop_from_pool(info: dict) -> tuple[str, bool]:
     sp_gender = info.get("SP_GENDER", "male")
     sp_rank = info.get("SP_RANK", "REGULAR")
     sp_terrain = info.get("SP_TERRAIN", "Grassland")
+    situation = info.get("SITUATION") or info.get("MOOD_TAG") or "STALEMATE"
 
     _, persona_desc = get_or_create_persona(info, skip_vip_llm=True)
 
-    if sp_rank in ("LEADER", "HERO"):
+    if event == "TURN_SUMMARY":
+        pk = build_vip_pool_key(scen_id, "TURN_SUMMARY", sp_id, sp_name, situation=situation)
+    elif sp_rank in ("LEADER", "HERO"):
         pk = build_vip_pool_key(scen_id, event, sp_id, sp_name)
     else:
         a_tag = get_archetype_tag(persona_desc)
@@ -1127,6 +1194,11 @@ def pop_from_pool(info: dict) -> tuple[str, bool]:
     with matrix_lock:
         pools = matrix_db.get("pools", {})
         bucket = pools.get(pk, [])
+        if not bucket and event == "TURN_SUMMARY" and situation != "STALEMATE":
+            fb_pk = build_vip_pool_key(scen_id, "TURN_SUMMARY", sp_id, sp_name, situation="STALEMATE")
+            if pools.get(fb_pk):
+                pk = fb_pk
+                bucket = pools[fb_pk]
         if not bucket and sp_rank == "HERO":
             a_tag = get_archetype_tag(persona_desc)
             fb_pk = build_pool_key(scen_id, event, sp_type, sp_gender, a_tag, "ANY")
@@ -1191,7 +1263,7 @@ def get_wound_note(hp_str: str) -> str:
 
 
 def get_tactical_flavor(info: dict, event: str) -> str:
-    if event in ("DEATH", "LEVEL_UP"):
+    if event in ("DEATH", "LEVEL_UP", "TURN_SUMMARY"):
         return ""
     try:
         dmg_pct = int(info.get("DMG_PCT", "100"))
@@ -1255,6 +1327,44 @@ def get_tactical_flavor(info: dict, event: str) -> str:
 
 
     return f" [TACTICAL CONTEXT: {random.choice(hints)}]" if hints else ""
+
+
+def should_commander_turn_speak(info: dict) -> tuple[bool, str]:
+    cmd_mode = config.get("commander_turn_mode", "dynamic")
+    if cmd_mode == "off":
+        return False, "commander turn summaries disabled"
+    if cmd_mode == "every_turn":
+        return True, "every-turn commander commentary"
+    if cmd_mode == "every_round":
+        is_last = (info.get("IS_LAST_SIDE", "false").lower() == "true")
+        if is_last:
+            return True, "end-of-round commander council"
+        return False, "waiting for end of full round"
+
+
+    scen_id = info.get("SCEN_ID", "default")
+    sp_id = info.get("SP_ID", "unknown")
+    sp_name = info.get("SP_NAME", "Commander")
+    major_flag = info.get("MAJOR") or info.get("NOTABLE") or "false"
+    is_major = (major_flag.lower() == "true")
+    situation = info.get("SITUATION") or info.get("MOOD_TAG") or "STALEMATE"
+    try:
+        turn = int(info.get("TURN", "1"))
+    except ValueError:
+        turn = 1
+
+    key = f"{scen_id}::{sp_id}::{sp_name}"
+    last_spoken_turn = commander_turn_cd.get(key, -99)
+    turns_passed = turn - last_spoken_turn
+
+    if is_major and turns_passed >= 2:
+        commander_turn_cd[key] = turn
+        return True, f"major turn event ({situation})"
+    if turns_passed >= 2 and turn > 1:
+        commander_turn_cd[key] = turn
+        return True, f"periodic commander assessment ({situation}, 2+ turns)"
+
+    return False, f"commander cooldown ({turns_passed} turns since last, situation: {situation})"
 
 
 def should_leader_defend_speak(info: dict) -> tuple[bool, str]:
@@ -1348,10 +1458,33 @@ def _build_realtime_reply_inner(info: dict) -> str:
 
     ctx_level = config.get("context_level", "full")
     hero_scen_key = f"{scen_id}::{sp_id}"
-    wound_note = "" if (event in ("DEATH", "LEVEL_UP") or ctx_level == "lite") else get_wound_note(sp_hp)
+    wound_note = "" if (event in ("DEATH", "LEVEL_UP", "TURN_SUMMARY") or ctx_level == "lite") else get_wound_note(sp_hp)
     tactical_note = get_tactical_flavor(info, event) if ctx_level in ("full", "deep_rp") else ""
 
-    if event == "LEVEL_UP":
+    if event == "TURN_SUMMARY":
+        sit = info.get("SITUATION") or info.get("MOOD_TAG") or "STALEMATE"
+        my_cnt = info.get("MY_CNT", "?")
+        en_cnt = info.get("ENEMY_CNT", "?")
+        summary = info.get("SUMMARY", "")
+        if not summary:
+            parts = []
+            if int(info.get("OWN_DEAD", "0") or 0) > 0:
+                vip_d = f" ({info.get('OWN_VIP_DEAD')})" if info.get("OWN_VIP_DEAD") else ""
+                parts.append(f"lost {info.get('OWN_DEAD')} unit(s){vip_d}")
+            if int(info.get("ENEMY_DEAD", "0") or 0) > 0:
+                vip_k = f" ({info.get('ENEMY_VIP_DEAD')})" if info.get("ENEMY_VIP_DEAD") else ""
+                parts.append(f"slew {info.get('ENEMY_DEAD')} enemy unit(s){vip_k}")
+            if info.get("RECRUITS"):
+                parts.append(f"recruited: {info.get('RECRUITS')}")
+            summary = "; ".join(parts) if parts else "maneuvered and held positions"
+        style_rule = (
+            f"END OF TURN {turn} ({tod}) COMMANDER ASSESSMENT on [{sp_terrain}]. "
+            f"Situation: {sit} (Your forces: {my_cnt} units vs visible enemies: {en_cnt}). "
+            f"What happened this turn: {summary}. "
+            "Deliver a vivid 2-sentence in-character commander remark (18-32 words) reacting to this turn's events, casualties, recruits, or time of day, addressing your troops or taunting the enemy (NEVER cite raw game numbers, HP, or unit counts!)."
+        )
+        tokens_limit = 185
+    elif event == "LEVEL_UP":
         gear_hint = f" (Your weapons: [{weapon}].)" if weapon and weapon != "promotion" else ""
         if sp_rank in ("LEADER", "HERO"):
             style_rule = (
@@ -1550,6 +1683,7 @@ while True:
                         last_strike_line.clear()
                         hero_spoken_epic.clear()
                         leader_state.clear()
+                        commander_turn_cd.clear()
                         print(f"\n[INIT_SCENARIO ID:{req_id}] Scenario '{scen_name}' ({scen_id}) loaded.")
                         write_wml_reply(req_id, "")
                         if mode == "smart_pool":
@@ -1573,6 +1707,187 @@ while True:
                         write_wml_reply(req_id, desc)
                         continue
 
+                    if event == "TURN_SUMMARY":
+                        sp_name = info.get("SP_NAME", "Commander")
+                        side_num = info.get("SIDE", "?")
+                        sit = info.get("SITUATION") or info.get("MOOD_TAG") or "STALEMATE"
+                        print(f"\n[TURN_SUMMARY ID:{req_id}] Side {side_num} Commander {sp_name} ({sit})")
+                        ai_reply = ""
+                        allow, reason = should_commander_turn_speak(info)
+                        if not allow:
+                            stats["skipped"] += 1
+                            print(f"-> [Skipped: {reason}] (Spoken: {stats['spoken']}, Skipped: {stats['skipped']})")
+                        else:
+                            print(f"-> [Commander Trigger: {reason}]")
+                            council_raw = info.get("COUNCIL", "")
+                            members = []
+                            for chunk in council_raw.split(";"):
+                                parts = chunk.strip().split("~")
+                                if len(parts) >= 6 and parts[0]:
+                                    members.append({
+                                        "id": parts[0], "name": parts[1], "type": parts[2],
+                                        "race": parts[3], "gender": parts[4], "rel": parts[5],
+                                        "lvl": parts[6] if len(parts) > 6 else "2",
+                                        "terrain": parts[7] if len(parts) > 7 else "flat",
+                                        "traits": parts[8] if len(parts) > 8 else "",
+                                        "side": parts[9] if len(parts) > 9 else side_num,
+                                        "status": parts[10] if len(parts) > 10 else "EVEN",
+                                        "balance": parts[11] if len(parts) > 11 else "",
+                                        "team": parts[12] if len(parts) > 12 and parts[12] else ("TEAM_A" if parts[5] in ("ACTIVE", "ALLY") else f"SIDE_{parts[9] if len(parts) > 9 else ''}"),
+                                    })
+
+
+
+                            is_round_end = (config.get("commander_turn_mode") == "every_round")
+                            try:
+                                turn_int = int(info.get("TURN", "1"))
+                            except ValueError:
+                                turn_int = 1
+
+                            # Rotate who opens the council each round so the same commander doesn't always speak first
+                            if is_round_end and len(members) >= 2:
+                                shift = (turn_int - 1) % len(members)
+                                members = members[shift:] + members[:shift]
+
+                            if mode == "realtime" and len(members) >= 2:
+                                live_busy.set()
+                                try:
+                                    scen_id = info.get("SCEN_ID", "unknown")
+                                    scen_name = info.get("SCEN_NAME", "Battle")
+                                    tod = info.get("TOD", "day")
+                                    summary = (info.get("ROUND_SUMMARY") if is_round_end else info.get("SUMMARY")) or info.get("SUMMARY", "maneuvered and held positions")
+                                    lang = config.get("language", "English")
+                                    custom_style = f" Style: {config['custom_style_prompt']}." if config.get("custom_style_prompt") else ""
+
+                                    # Map per-commander round events so no leader confuses who recruited/lost what
+                                    per_leader_events = {}
+                                    if is_round_end and info.get("ROUND_SUMMARY"):
+                                        for seg in info["ROUND_SUMMARY"].split("|"):
+                                            if ":" in seg:
+                                                k_name, v_ev = seg.split(":", 1)
+                                                per_leader_events[k_name.strip()] = v_ev.strip()
+
+                                    roster_specs = []
+                                    for idx_m, m in enumerate(members, 1):
+                                        m_db_key, m_persona = get_or_create_persona({
+                                            "SP_ID": m["id"], "SP_NAME": m["name"], "SP_TYPE": m["type"],
+                                            "SP_RACE": m["race"], "SP_GENDER": m["gender"], "SP_RANK": "LEADER",
+                                            "SP_LVL": m["lvl"], "SP_TRAITS": m["traits"],
+                                            "SCEN_ID": scen_id, "SCEN_NAME": scen_name
+                                        })
+                                        my_ev = per_leader_events.get(m["name"], "no kills or recruits on your side")
+                                        st_code = m.get("status", "EVEN")
+                                        st_map = {
+                                            "LAST_STAND": "CRITICAL / CORNERED (your army is nearly wiped out and heavily outnumbered—speak with desperation, grim defiance, panic, or bitter realism; NO cheap boasts about easy victory or a single recruit saving you!)",
+                                            "OUTNUMBERED": "OUTNUMBERED / UNDER PRESSURE (enemy forces clearly outnumber your side—show tension, urgency, or grim determination to hold the line)",
+                                            "DOMINATING": "DOMINATING / WINNING (your alliance holds a clear numerical advantage—press the attack with confidence or demand surrender)",
+                                            "EVEN": "CONTESTED BATTLE (forces are roughly matched)",
+                                        }
+                                        st_note = f" | BATTLEFIELD POSITION: {st_map.get(st_code, st_map['EVEN'])}"
+                                        ev_note = f"{st_note} | STRICTLY YOUR SIDE'S EVENTS ONLY: [{my_ev}]"
+
+                                        prev_c = unit_recent_lines.get(f"COUNCIL::{m['id']}", [])
+                                        avoid_c = f" | Do NOT repeat your previous line: \"{prev_c[-1]}\"" if prev_c else ""
+
+                                        my_team = m.get("team", m["rel"])
+                                        allies_names = [x["name"] for x in members if x["id"] != m["id"] and x.get("team", x["rel"]) == my_team]
+                                        enemies_names = [x["name"] for x in members if x["id"] != m["id"] and x.get("team", x["rel"]) != my_team]
+                                        diplomacy_str = f" | YOUR ALLIES: {', '.join(allies_names) if allies_names else 'none'} | YOUR ENEMIES: {', '.join(enemies_names) if enemies_names else 'none'}"
+
+                                        if idx_m == 1:
+                                            if is_round_end:
+                                                role_hint = f"1st speaker opening the end-of-round exchange{diplomacy_str}{ev_note}. React specifically to YOUR OWN actions or the major clashes of this round."
+                                            else:
+                                                role_hint = f"1st speaker (just finished their turn, status: {sit}, actions: {summary}){diplomacy_str}. Open the exchange by reacting to your turn's events."
+                                        else:
+                                            prev_m = members[idx_m - 2]
+                                            prev_is_ally = (prev_m.get("team", prev_m["rel"]) == my_team)
+                                            prev_tone = (
+                                                f"{prev_m['name']} is YOUR ALLY—back them up, coordinate, or offer dry comradeship (NEVER threaten to shoot or kill your ally!)"
+                                                if prev_is_ally else
+                                                f"{prev_m['name']} is YOUR ENEMY—taunt, defy, or answer their challenge!"
+                                            )
+                                            role_hint = (
+                                                f"Speaker #{idx_m}{diplomacy_str}{ev_note}. "
+                                                f"You heard {members[0]['name']}'s opening words AND {prev_m['name']}'s reply right before you ({prev_tone}). Respond directly to what was just said!"
+                                            )
+
+                                        p_str = f" | Personality: {m_persona}" if m_persona else ""
+                                        bracket_tag = f"[ALLY OF: {', '.join(allies_names)} | ENEMY OF: {', '.join(enemies_names)}]" if allies_names else f"[SOLO / ENEMY OF: {', '.join(enemies_names)}]"
+                                        roster_specs.append(
+                                            f'{idx_m}. Key "{m["id"]}": {m["name"]} {bracket_tag} ({m["type"]}, {m["race"]}, {m["gender"].upper()}, tile: {m["terrain"]}){p_str}. Role: {role_hint}{avoid_c}'
+                                        )
+
+                                    report_label = "Full-round battle report by commander (strictly respect who did what!)" if is_round_end else "Active side events"
+                                    sys_p = (
+                                        f"Output ONLY a valid JSON object mapping each commander's Key to a 1-2 sentence in-character dialogue string (15-26 words) in {lang}. "
+                                        "No markdown fences, no commentary, no quotation marks inside strings, no asterisks, no game stats/HP numbers.\n"
+                                        f"You are writing a sequential battlefield exchange between visible commanders in Battle for Wesnoth.{custom_style}\n"
+                                        "RULES:\n"
+                                        "1. Speak strictly in first person matching each commander's grammatical gender.\n"
+                                        "2. Make it a connected relay conversation in order: #1 sets the topic from the battle report; #2 answers #1; #3 answers #1 and #2, etc.\n"
+                                        "3. ALLIANCE & OWNERSHIP: Respect each speaker's [ALLY OF] vs [ENEMY OF] tag—NEVER threaten or mock your own ally! And ONLY the commander whose events list 'killed ... COMMANDER ...' may claim that kill.\n"
+                                        "4. Keep every line fresh—vary openings and metaphors, and never repeat cliches like 'shadows grow long' or 'your arrogance' across turns."
+                                    )
+                                    usr_p = (
+                                        f"Scenario: '{scen_name}', turn {turn_int}, {tod} | {report_label}: {summary}\n"
+                                        "Visible commanders in speaking order:\n" + "\n".join(roster_specs)
+                                    )
+                                    c_tokens = max(650, config.get("max_tokens", 500), len(members) * 140)
+                                    raw_c = call_llm_raw(sys_p, usr_p, max_tokens=c_tokens, temp=0.92)
+                                    raw_clean = re.sub(r"^```(?:json)?|```$", "", raw_c.strip(), flags=re.MULTILINE).strip()
+                                    chain = []
+                                    try:
+                                        obj = json.loads(raw_clean)
+                                        if isinstance(obj, dict):
+                                            for m in members:
+                                                ln = clean_line(str(obj.get(m["id"], "")))
+                                                if ln:
+                                                    unit_recent_lines.setdefault(f"COUNCIL::{m['id']}", deque(maxlen=1)).append(ln)
+                                                    chain.append(f"{m['id']}::{ln}")
+                                    except Exception:
+                                        pass
+                                    ai_reply = "||".join(chain) if chain else build_realtime_reply(info)
+                                finally:
+                                    live_busy.clear()
+                            elif mode == "realtime":
+                                ai_reply = build_realtime_reply(info)
+                            else:
+                                # Smart Pool: full council on Every Round; 2-commander banter on Dynamic / Every Turn
+                                if is_round_end and members:
+                                    target_list = members
+                                elif len(members) >= 2:
+                                    others = [m for m in members[1:]]
+                                    target_list = [members[0], random.choice(others)]
+                                else:
+                                    target_list = members or [{"id": info.get("SP_ID", "unknown"), "name": sp_name, "type": info.get("SP_TYPE", "Unit"), "gender": info.get("SP_GENDER", "male"), "rel": "ACTIVE"}]
+                                chain = []
+                                used_in_turn = set()
+                                for idx_m, m in enumerate(target_list):
+                                    m_sit = sit if idx_m == 0 else ("PRESSURE" if (m["rel"] == "ENEMY" and sit == "ADVANTAGE") else ("ADVANTAGE" if (m["rel"] == "ENEMY" and sit == "LOSSES") else "STALEMATE"))
+                                    m_info = dict(info)
+                                    m_info["SP_ID"] = m["id"]
+                                    m_info["SP_NAME"] = m["name"]
+                                    m_info["SP_TYPE"] = m["type"]
+                                    m_info["SP_GENDER"] = m["gender"]
+                                    m_info["SITUATION"] = m_sit
+                                    ln, found = pop_from_pool(m_info)
+                                    if found and ln and ln not in used_in_turn:
+                                        used_in_turn.add(ln)
+                                        chain.append(f"{m['id']}::{ln}")
+                                if chain:
+                                    ai_reply = "||".join(chain)
+                                else:
+                                    print("-> [Skipped: pool cell still warming up - zero delay]")
+
+                            if ai_reply:
+                                stats["spoken"] += 1
+
+                                print(f"-> Line ({stats['spoken']}): {ai_reply}")
+                            else:
+                                stats["skipped"] += 1
+                        write_wml_reply(req_id, ai_reply)
+                        continue
 
                     sp_rank = info.get("SP_RANK", "REGULAR")
                     tg_rank = info.get("TG_RANK", "REGULAR")
@@ -1610,12 +1925,17 @@ while True:
                         if event == "DEATH":
                             chance = 100 if sp_rank in ("LEADER", "HERO") else config["regular_death_chance"]
                         elif event == "NEAR_DEATH":
-                            chance = 85 if sp_rank in ("LEADER", "HERO") else 55
-                        elif event == "LEVEL_UP" or sp_rank == "LEADER" or tg_rank == "LEADER":
+                            if sp_rank == "LEADER":
+                                chance = 85
+                            elif sp_rank == "HERO":
+                                chance = 85 if config["hero_chance"] > 0 else 0
+                            else:
+                                chance = 55 if config["regular_chance"] > 0 else 0
+                        elif event == "LEVEL_UP" or sp_rank == "LEADER":
                             chance = 100
                         else:
-                            chance = config["hero_chance"] if sp_rank == "HERO" else config["regular_chance"]
-
+                            base_ch = config["hero_chance"] if sp_rank == "HERO" else config["regular_chance"]
+                            chance = 100 if (tg_rank == "LEADER" and base_ch > 0) else base_ch
 
                         if random.randint(1, 100) > chance:
                             stats["skipped"] += 1
