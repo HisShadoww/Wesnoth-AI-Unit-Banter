@@ -55,7 +55,7 @@ DEFAULT_CONFIG = {
     "llm_url": "http://localhost:1234/v1/chat/completions",
     "model": "",
     "api_key": "",
-    "max_tokens": 500,
+    "max_tokens": 1500,
     "generation_mode": "realtime",  # realtime | dynamic_pool | static_pack
     "context_level": "full",  # lite | balanced | full | deep_rp
     "display_mode": "dialog",  # dialog | floating | hybrid
@@ -380,7 +380,7 @@ def setup_config() -> dict:
                 "All pre-generated / cached battle lines in scenario_matrix.json will be wiped!"
             )
 
-print("=== AI Unit Banter Bridge v4.4.0 for Battle for Wesnoth ===")
+print("=== AI Unit Banter Bridge v4.4.1 for Battle for Wesnoth ===")
 print(f"Detected Wesnoth userdata path: {USER_DIR}")
 
 if not os.path.isdir(ADDON_DIR):
@@ -1502,10 +1502,10 @@ def _build_realtime_reply_inner(info: dict) -> str:
             tokens_limit = 95
     elif event == "DEATH":
         if sp_rank in ("LEADER", "HERO"):
-            style_rule = f"FATAL BLOW from your killer {tg_name} ({tg_type}, [{weapon_desc}])! You are collapsing and CANNOT fight back—deliver bitter or defiant dying words (2 sentences, 20-32 words) without repeating your attack lines (or a 1-sentence death collapse if non-sapient)."
+            style_rule = f"FATAL BLOW from your killer {tg_name} ({tg_type}, [{weapon_desc}])! Situation: Mortal blow taken; collapsing and unable to fight back. Speak bitter, shocked, or defiant dying words (2 sentences, 20-32 words) without repeating your attack lines (or a 1-sentence death collapse if non-sapient)."
             tokens_limit = 180
         else:
-            style_rule = f"FATAL BLOW from your killer {tg_name} ({tg_type}, [{weapon_desc}])! You are collapsing and CANNOT fight back—utter bitter or defiant dying words (7-14 words) as you fall (or a 1-sentence death collapse if non-sapient)."
+            style_rule = f"FATAL BLOW from your killer {tg_name} ({tg_type}, [{weapon_desc}])! Situation: Mortal blow taken; collapsing and unable to fight back. Speak bitter, shocked, or defiant dying words (7-14 words) as you fall (or a 1-sentence death collapse if non-sapient)."
             tokens_limit = 110
     elif event == "NEAR_DEATH":
         if sp_rank in ("LEADER", "HERO"):
@@ -1647,6 +1647,8 @@ def _build_realtime_reply_inner(info: dict) -> str:
         )
 
     reply = clean_line(call_llm_raw(system_prompt, user_prompt, max_tokens=tokens_limit, temp=0.90))
+    if reply and db_key and reply in unit_recent_lines.get(db_key, []):
+        return ""
     if reply:
         if db_key and event != "DEATH":
             unit_recent_lines.setdefault(db_key, deque(maxlen=1)).append(reply)
@@ -1841,7 +1843,10 @@ while True:
                                         obj = json.loads(raw_clean)
                                         if isinstance(obj, dict):
                                             for m in members:
-                                                ln = clean_line(str(obj.get(m["id"], "")))
+                                                raw_val = obj.get(m["id"]) or obj.get(m["name"]) or ""
+                                                if isinstance(raw_val, dict):
+                                                    raw_val = next((v for v in raw_val.values() if isinstance(v, str)), "")
+                                                ln = clean_line(str(raw_val))
                                                 if ln:
                                                     unit_recent_lines.setdefault(f"COUNCIL::{m['id']}", deque(maxlen=1)).append(ln)
                                                     chain.append(f"{m['id']}::{ln}")
