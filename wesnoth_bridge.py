@@ -266,9 +266,9 @@ def ask_commander_turn_mode(current_mode: str) -> str:
 
 def ask_context_level(current_level: str) -> str:
     print("\nSelect Prompt Context Level (Token / Depth Usage):")
-    print("  [1] Lite     (~120-150 tok — compact prompts, max battery/token saver + boss retorts)")
-    print("  [2] Balanced (~320-360 tok — full dossiers & wounds, skips resistance/tile math)")
-    print("  [3] Full     (~480-550 tok — maximum tactical detail, resistances & short lore)")
+    print("  [1] Lite     (~250-340 tok / ~110 tok per pool line — compact prompts, max token saver + boss retorts)")
+    print("  [2] Balanced (~350-480 tok / ~135 tok per pool line — full dossiers & wounds, skips resistance/tile math)")
+    print("  [3] Full     (~520-650 tok / ~195 tok per pool line — maximum tactical detail, resistances & short lore)")
     print("  [4] Deep-RP  (Full tactics + rich multi-sentence backstories & motives for every soldier)")
     mapping = {"1": "lite", "2": "balanced", "3": "full", "4": "deep_rp"}
     cur_num = {"lite": "1", "balanced": "2", "full": "3", "deep_rp": "4"}.get(current_level, "3")
@@ -381,7 +381,7 @@ def setup_config() -> dict:
                 "All pre-generated / cached battle lines in scenario_matrix.json will be wiped!"
             )
 
-print("=== AI Unit Banter Bridge v4.5.0 for Battle for Wesnoth ===")
+print("=== AI Unit Banter Bridge v4.6.0 for Battle for Wesnoth ===")
 print(f"Detected Wesnoth userdata path: {USER_DIR}")
 
 if not os.path.isdir(ADDON_DIR):
@@ -1344,6 +1344,8 @@ def get_tactical_flavor(info: dict, event: str) -> str:
             hints.append(f"Your [{weapon}] strikes with uncanny precision ({', '.join(wspec_raw)})—mock their cover, for they cannot dodge this blow!")
         if "firststrike" in wspec_raw:
             hints.append(f"FIRST STRIKE reach with [{weapon}]—you will skewer them before they even get close enough to swing!")
+        if "plague" in wspec_raw and not unliving:
+            hints.append(f"PLAGUE CURSE on [{weapon}]—a lethal blow will raise this living foe as a mindless zombie under your command!")
 
 
     return f" [TACTICAL CONTEXT: {random.choice(hints)}]" if hints else ""
@@ -1535,12 +1537,16 @@ def _build_realtime_reply_inner(info: dict) -> str:
             )
             tokens_limit = 95
     elif event == "DEATH":
+        plague_note = ""
+        if info.get("PLAGUE_RAISE") == "true":
+            plague_note = " HORROR OF PLAGUE: Their necromantic curse is already twisting your dying body—you feel yourself rising as a mindless zombie to turn against your own comrades!"
         if sp_rank in ("LEADER", "HERO"):
-            style_rule = f"FATAL BLOW from your killer {tg_name} ({tg_type}, [{weapon_desc}])! Situation: Mortal blow taken; collapsing and unable to fight back. If sapient, speak bitter, shocked, or defiant dying words (2 sentences, 20-32 words) without repeating your attack lines; if non-sapient beast/monster/zombie (even if HERO/LEADER), write ONLY a 1-2 sentence third-person death throe with animal sounds and NO words or thoughts."
+            style_rule = f"FATAL BLOW from your killer {tg_name} ({tg_type}, [{weapon_desc}])!{plague_note} Situation: Mortal blow taken; collapsing and unable to fight back. If sapient, speak bitter, shocked, or defiant dying words (2 sentences, 20-32 words) without repeating your attack lines; if non-sapient beast/monster/zombie (even if HERO/LEADER), write ONLY a 1-2 sentence third-person death throe with animal sounds and NO words or thoughts."
             tokens_limit = 180
         else:
-            style_rule = f"FATAL BLOW from your killer {tg_name} ({tg_type}, [{weapon_desc}])! Situation: Mortal blow taken; collapsing and unable to fight back. If sapient, speak bitter, shocked, or defiant dying words (7-14 words) as you fall; if non-sapient beast/monster/zombie, write ONLY a 1-sentence third-person death collapse with NO words."
+            style_rule = f"FATAL BLOW from your killer {tg_name} ({tg_type}, [{weapon_desc}])!{plague_note} Situation: Mortal blow taken; collapsing and unable to fight back. If sapient, speak bitter, shocked, or defiant dying words (7-14 words) as you fall; if non-sapient beast/monster/zombie, write ONLY a 1-sentence third-person death collapse with NO words."
             tokens_limit = 110
+
     elif event == "NEAR_DEATH":
         if sp_rank in ("LEADER", "HERO"):
             style_rule = f"BARELY SURVIVED a near-fatal clash with {tg_name} ({tg_type}, [{weapon_desc}]) at {sp_hp} HP! If sapient, gasping through blood and shock, deliver a gritty 2-sentence reaction (20-32 words) about cheating death; if non-sapient beast/monster/zombie (even if HERO/LEADER), write ONLY a 1-2 sentence third-person wounded snarl/recoil with NO words or thoughts."
@@ -1863,64 +1869,7 @@ while True:
                                         fallen_str = ", ".join(d["label"] for d in recent_vip_deaths)
                                         vip_mem_banner = f" | [CRITICAL — RECENT FALLEN COMMANDERS/HEROES: {fallen_str}]"
 
-                                    roster_specs = []
-                                    for idx_m, m in enumerate(members, 1):
-                                        m_db_key, m_persona = get_or_create_persona({
-                                            "SP_ID": m["id"], "SP_NAME": m["name"], "SP_TYPE": m["type"],
-                                            "SP_RACE": m["race"], "SP_GENDER": m["gender"], "SP_RANK": "LEADER",
-                                            "SP_LVL": m["lvl"], "SP_TRAITS": m["traits"],
-                                            "SCEN_ID": scen_id, "SCEN_NAME": scen_name
-                                        })
-                                        raw_ev = per_leader_events.get(m["name"], "maneuvered and held positions")
-                                        if has_major_clash and "recruited " in raw_ev:
-                                            before_rec, rec_part = raw_ev.split("recruited ", 1)
-                                            rec_items = [x.strip() for x in rec_part.split(",") if x.strip()]
-                                            total_rec = sum(int(x.split("x ", 1)[0]) if "x " in x and x.split("x ", 1)[0].isdigit() else 1 for x in rec_items)
-                                            if total_rec < 3:
-                                                raw_ev = before_rec.rstrip(", ") if before_rec.strip(", ") else "maneuvered and held positions"
-                                        my_ev = raw_ev
-                                        st_code = m.get("status", "EVEN")
-                                        st_map = {
-                                            "LAST_STAND": "CRITICAL / CORNERED (your army is nearly wiped out and heavily outnumbered—speak with desperation, grim defiance, panic, or bitter realism; NO cheap boasts about easy victory or a single recruit saving you!)",
-                                            "OUTNUMBERED": "OUTNUMBERED / UNDER PRESSURE (enemy forces clearly outnumber your side—show tension, urgency, or grim determination to hold the line)",
-                                            "DOMINATING": "DOMINATING / WINNING (your alliance holds a clear numerical advantage—press the attack with confidence or demand surrender)",
-                                            "EVEN": "CONTESTED BATTLE (forces are roughly matched)",
-                                        }
-                                        st_note = f" | BATTLEFIELD POSITION: {st_map.get(st_code, st_map['EVEN'])}"
-                                        ev_note = f"{st_note} | STRICTLY YOUR SIDE'S EVENTS ONLY: [{my_ev}]"
-
-                                        prev_c = unit_recent_lines.get(f"COUNCIL::{m['id']}", [])
-                                        avoid_c = f" | Do NOT repeat your previous line: \"{prev_c[-1]}\"" if prev_c else ""
-
-                                        my_team = m.get("team", m["rel"])
-                                        allies_names = [x["name"] for x in members if x["id"] != m["id"] and x.get("team", x["rel"]) == my_team]
-                                        enemies_names = [x["name"] for x in members if x["id"] != m["id"] and x.get("team", x["rel"]) != my_team]
-                                        diplomacy_str = f" | YOUR ALLIES: {', '.join(allies_names) if allies_names else 'none'} | YOUR ENEMIES: {', '.join(enemies_names) if enemies_names else 'none'}"
-
-                                        if idx_m == 1:
-                                            if is_round_end:
-                                                role_hint = f"1st speaker opening the end-of-round exchange{diplomacy_str}{ev_note}. React specifically to YOUR OWN actions or the major clashes of this round."
-                                            else:
-                                                role_hint = f"1st speaker (just finished their turn, status: {sit}, actions: {summary}){diplomacy_str}. Open the exchange by reacting to your turn's events."
-                                        else:
-                                            prev_m = members[idx_m - 2]
-                                            prev_is_ally = (prev_m.get("team", prev_m["rel"]) == my_team)
-                                            prev_tone = (
-                                                f"{prev_m['name']} is YOUR ALLY—back them up, coordinate, or offer dry comradeship (NEVER threaten to shoot or kill your ally!)"
-                                                if prev_is_ally else
-                                                f"{prev_m['name']} is YOUR ENEMY—taunt, defy, or answer their challenge!"
-                                            )
-                                            role_hint = (
-                                                f"Speaker #{idx_m}{diplomacy_str}{ev_note}. "
-                                                f"You heard {members[0]['name']}'s opening words AND {prev_m['name']}'s reply right before you ({prev_tone}). Respond directly to what was just said!"
-                                            )
-
-                                        p_str = f" | Personality: {m_persona}" if m_persona else ""
-                                        bracket_tag = f"[ALLY OF: {', '.join(allies_names)} | ENEMY OF: {', '.join(enemies_names)}]" if allies_names else f"[SOLO / ENEMY OF: {', '.join(enemies_names)}]"
-                                        roster_specs.append(
-                                            f'{idx_m}. Key "{m["id"]}": {m["name"]} {bracket_tag} ({m["type"]}, {m["race"]}, {m["gender"].upper()}, tile: {m["terrain"]}){p_str}. Role: {role_hint}{avoid_c}'
-                                        )
-
+                                    c_ctx = config.get("context_level", "full")
                                     if is_round_end and has_major_clash and per_leader_events:
                                         cleaned_segs = []
                                         for m_chk in members:
@@ -1937,22 +1886,124 @@ while True:
                                         if cleaned_segs:
                                             summary = " | ".join(cleaned_segs)
 
+                                    roster_specs = []
+                                    for idx_m, m in enumerate(members, 1):
+                                        m_db_key, m_persona = get_or_create_persona({
+                                            "SP_ID": m["id"], "SP_NAME": m["name"], "SP_TYPE": m["type"],
+                                            "SP_RACE": m["race"], "SP_GENDER": m["gender"], "SP_RANK": "LEADER",
+                                            "SP_LVL": m["lvl"], "SP_TRAITS": m["traits"],
+                                            "SCEN_ID": scen_id, "SCEN_NAME": scen_name
+                                        }, skip_vip_llm=(c_ctx == "lite"))
+                                        raw_ev = per_leader_events.get(m["name"], "maneuvered and held positions")
+                                        if has_major_clash and "recruited " in raw_ev:
+                                            before_rec, rec_part = raw_ev.split("recruited ", 1)
+                                            rec_items = [x.strip() for x in rec_part.split(",") if x.strip()]
+                                            total_rec = sum(int(x.split("x ", 1)[0]) if "x " in x and x.split("x ", 1)[0].isdigit() else 1 for x in rec_items)
+                                            if total_rec < 3:
+                                                raw_ev = before_rec.rstrip(", ") if before_rec.strip(", ") else "maneuvered and held positions"
+                                        my_ev = raw_ev
+                                        raw_st = m.get("status", "EVEN")
+                                        is_crippled = "+CRIPPLED" in raw_st
+                                        st_code = raw_st.replace("+CRIPPLED", "")
+
+                                        my_team = m.get("team", m["rel"])
+                                        allies_names = [x["name"] for x in members if x["id"] != m["id"] and x.get("team", x["rel"]) == my_team]
+                                        enemies_names = [x["name"] for x in members if x["id"] != m["id"] and x.get("team", x["rel"]) != my_team]
+                                        bracket_tag = f"[ALLY OF: {', '.join(allies_names)} | ENEMY OF: {', '.join(enemies_names)}]" if allies_names else f"[SOLO / ENEMY OF: {', '.join(enemies_names)}]"
+
+                                        if c_ctx == "lite":
+                                            st_short = f"{st_code}{'+PERSONAL_CRIPPLED' if is_crippled else ''}"
+                                            ev_short = my_ev if is_round_end else (summary if idx_m == 1 else "reacting")
+                                            roster_specs.append(
+                                                f'{idx_m}. Key "{m["id"]}": {m["name"]} {bracket_tag} ({m["type"]}, {m["gender"].upper()}) | Status: {st_short} | Events: {ev_short}'
+                                            )
+                                        elif c_ctx == "balanced":
+                                            st_bal = f"{st_code}{' [PERSONAL FORCES CRIPPLED]' if is_crippled else ''}"
+                                            bal_txt = f" ({m['balance']})" if m.get("balance") else ""
+                                            p_short = f" | Persona: {m_persona}" if m_persona else ""
+                                            prev_c = unit_recent_lines.get(f"COUNCIL::{m['id']}", [])
+                                            avoid_c = f" | Avoid repeating: \"{prev_c[-1]}\"" if prev_c else ""
+                                            ev_bal = my_ev if is_round_end else (summary if idx_m == 1 else f"answer {members[idx_m - 2]['name']}")
+                                            roster_specs.append(
+                                                f'{idx_m}. Key "{m["id"]}": {m["name"]} {bracket_tag} ({m["type"]}, {m["race"]}, {m["gender"].upper()}){p_short} | Pos: {st_bal}{bal_txt} | Own events: [{ev_bal}]{avoid_c}'
+                                            )
+                                        else:
+                                            st_map = {
+                                                "LAST_STAND": "CRITICAL / CORNERED (your alliance is nearly wiped out and heavily outmatched—speak with desperation, grim defiance, panic, or bitter realism; NO cheap boasts about easy victory or a single recruit saving you!)",
+                                                "OUTNUMBERED": "OUTNUMBERED / UNDER PRESSURE (enemy forces clearly outmatch your alliance in troop levels—show tension, urgency, or grim determination to hold the line)",
+                                                "DOMINATING": "DOMINATING / WINNING (your alliance holds a clear advantage in troop levels—press the attack with confidence or demand surrender)",
+                                                "EVEN": "CONTESTED BATTLE (forces are roughly matched)",
+                                            }
+                                            crippled_note = " + [PERSONAL FORCES CRIPPLED: your own personal warband is nearly wiped out (<15% of alliance strength); acknowledge your heavy personal losses or lean on your allies!]" if is_crippled else ""
+                                            bal_txt = f" ({m['balance']})" if m.get("balance") else ""
+                                            st_note = f" | BATTLEFIELD POSITION: {st_map.get(st_code, st_map['EVEN'])}{crippled_note}{bal_txt}"
+                                            ev_note = f"{st_note} | STRICTLY YOUR SIDE'S EVENTS ONLY: [{my_ev}]"
+
+                                            prev_c = unit_recent_lines.get(f"COUNCIL::{m['id']}", [])
+                                            avoid_c = f" | Do NOT repeat your previous line: \"{prev_c[-1]}\"" if prev_c else ""
+
+                                            diplomacy_str = f" | YOUR ALLIES: {', '.join(allies_names) if allies_names else 'none'} | YOUR ENEMIES: {', '.join(enemies_names) if enemies_names else 'none'}"
+
+                                            if idx_m == 1:
+                                                if is_round_end:
+                                                    role_hint = f"1st speaker opening the end-of-round exchange{diplomacy_str}{ev_note}. React specifically to YOUR OWN actions or the major clashes of this round."
+                                                else:
+                                                    role_hint = f"1st speaker (just finished their turn, status: {sit}, actions: {summary}){diplomacy_str}. Open the exchange by reacting to your turn's events."
+                                            else:
+                                                prev_m = members[idx_m - 2]
+                                                prev_is_ally = (prev_m.get("team", prev_m["rel"]) == my_team)
+                                                prev_tone = (
+                                                    f"{prev_m['name']} is YOUR ALLY—back them up, coordinate, or offer dry comradeship (NEVER threaten to shoot or kill your ally!)"
+                                                    if prev_is_ally else
+                                                    f"{prev_m['name']} is YOUR ENEMY—taunt, defy, or answer their challenge!"
+                                                )
+                                                role_hint = (
+                                                    f"Speaker #{idx_m}{diplomacy_str}{ev_note}. "
+                                                    f"You heard {members[0]['name']}'s opening words AND {prev_m['name']}'s reply right before you ({prev_tone}). Respond directly to what was just said!"
+                                                )
+
+                                            p_str = f" | Personality: {m_persona}" if m_persona else ""
+                                            roster_specs.append(
+                                                f'{idx_m}. Key "{m["id"]}": {m["name"]} {bracket_tag} ({m["type"]}, {m["race"]}, {m["gender"].upper()}, tile: {m["terrain"]}){p_str}. Role: {role_hint}{avoid_c}'
+                                            )
+
                                     report_label = "Full-round battle report by commander (strictly respect who did what!)" if is_round_end else "Active side events"
-                                    sys_p = (
-                                        f"Output ONLY a valid JSON object mapping each commander's Key to a 1-2 sentence in-character dialogue string (15-26 words) in {lang}. "
-                                        "No markdown fences, no commentary, no quotation marks inside strings, no asterisks, no game stats/HP numbers.\n"
-                                        f"You are writing a sequential battlefield exchange between visible commanders in Battle for Wesnoth.{custom_style}\n"
-                                        "RULES:\n"
-                                        "1. Speak strictly in first person matching each commander's grammatical gender.\n"
-                                        "2. Make it a connected relay conversation in order: #1 sets the topic from the battle report; #2 answers #1; #3 answers #1 and #2, etc.\n"
-                                         "3. ALLIANCE & OWNERSHIP: Respect each speaker's [ALLY OF] vs [ENEMY OF] tag—NEVER threaten or mock your own ally! And ONLY the commander whose events list 'killed ... COMMANDER ...' may claim that kill.\n"
-                                        "4. EVENT PRIORITY: If a Leader/Hero recently fell, or units died/promoted this round, react to those dramatic turning points—do NOT boast about routine low-level recruits when real blood was spilled.\n"
-                                        "5. Keep every line fresh—vary openings and metaphors, and never repeat cliches like 'shadows grow long' or 'your arrogance' across turns."
-                                    )
-                                    usr_p = (
-                                        f"Scenario: '{scen_name}', turn {turn_int} | {tod_note}{vip_mem_banner} | {report_label}: {summary}\n"
-                                        "Visible commanders in speaking order:\n" + "\n".join(roster_specs)
-                                    )
+                                    if c_ctx == "lite":
+                                        sys_p = (
+                                            f"Output ONLY a valid JSON object mapping each Key to a 1-2 sentence in-character line (12-22 words) in {lang} (no markdown, no quotes inside strings, no asterisks, no stats).{custom_style}\n"
+                                            "Rules: Speak in first person matching gender as a sequential relay (#1 opens, #2 answers #1, etc.). Never threaten [ALLY OF]; never claim kills not in your own Events."
+                                        )
+                                        usr_p = (
+                                            f"Battle: '{scen_name}', turn {turn_int}, {tod}{vip_mem_banner} | Report: {summary}\n"
+                                            "Commanders in speaking order:\n" + "\n".join(roster_specs)
+                                        )
+                                    elif c_ctx == "balanced":
+                                        sys_p = (
+                                            f"Output ONLY a valid JSON object mapping each Key to a 1-2 sentence in-character line (14-24 words) in {lang} (no markdown, no quotes inside strings, no asterisks, no stats).{custom_style}\n"
+                                            "1. First person matching gender; sequential relay conversation (#1 opens, #2 replies to #1, etc.).\n"
+                                            "2. Never threaten [ALLY OF]; only claim kills listed in your own events; prioritize VIP deaths/promotions over routine recruits."
+                                        )
+                                        usr_p = (
+                                            f"Scenario: '{scen_name}', turn {turn_int}, {tod}{vip_mem_banner} | Report: {summary}\n"
+                                            "Visible commanders in order:\n" + "\n".join(roster_specs)
+                                        )
+                                    else:
+                                        sys_p = (
+                                            f"Output ONLY a valid JSON object mapping each commander's Key to a 1-2 sentence in-character dialogue string (15-26 words) in {lang}. "
+                                            "No markdown fences, no commentary, no quotation marks inside strings, no asterisks, no game stats/HP numbers.\n"
+                                            f"You are writing a sequential battlefield exchange between visible commanders in Battle for Wesnoth.{custom_style}\n"
+                                            "RULES:\n"
+                                            "1. Speak strictly in first person matching each commander's grammatical gender.\n"
+                                            "2. Make it a connected relay conversation in order: #1 sets the topic from the battle report; #2 answers #1; #3 answers #1 and #2, etc.\n"
+                                            "3. ALLIANCE & OWNERSHIP: Respect each speaker's [ALLY OF] vs [ENEMY OF] tag—NEVER threaten or mock your own ally! Strictly stick to YOUR OWN side's events—NEVER claim kills or enemy casualties if your own events list none, and ONLY the commander whose events list a kill may claim it.\n"
+                                            "4. EVENT PRIORITY: If a Leader/Hero recently fell, or units died/promoted this round, react to those dramatic turning points—do NOT boast about routine low-level recruits when real blood was spilled.\n"
+                                            "5. Keep every line fresh—vary openings and metaphors, and never repeat cliches like 'shadows grow long' or 'your arrogance' across turns."
+                                        )
+                                        usr_p = (
+                                            f"Scenario: '{scen_name}', turn {turn_int} | {tod_note}{vip_mem_banner} | {report_label}: {summary}\n"
+                                            "Visible commanders in speaking order:\n" + "\n".join(roster_specs)
+                                        )
+
                                     c_tokens = max(650, config.get("max_tokens", 500), len(members) * 140)
                                     raw_c = call_llm_raw(sys_p, usr_p, max_tokens=c_tokens, temp=0.92)
                                     raw_clean = re.sub(r"^```(?:json)?|```$", "", raw_c.strip(), flags=re.MULTILINE).strip()
